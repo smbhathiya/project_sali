@@ -14,7 +14,9 @@ Sali is a small desktop companion for Windows.
 
 ## New in this version
 
-- Connect Claude without typing commands: press **Install** in the Claude tab, then sign in. You need a paid Claude plan or an Anthropic Console account.
-- Talk to Sali: press the microphone on the pill or in the Claude tab, and she answers aloud. Your voice stays on your PC.
-- Clear a chat, with Claude or with people.
-- Chats are easier to read, and new messages drop down below the pill.
+- Talk on without pressing the microphone again: after each answer, Sali listens for your next question. Say "stop" to end.
+- Updates and all other notifications appear below the pill, and **Update now** works right there.
+- **Boost memory** in the Monitor tab: background apps give back memory they aren't using. Nothing is closed.
+- Sali tells you when memory or a disk is almost full, the battery is low, or the processor is busy for long, with a button to fix it.
+- The girl is a little smaller and keeps her size when you pick her up. After a fall she sits on the floor for a moment before she gets up.
+- The scroll bar is now a thin line that only shows while the mouse is on a list.

@@ -329,12 +329,13 @@ impl Liquid {
         let rect = ui.max_rect();
         let response = ui.interact(rect, ui.scope_id().with("liquid_pill"), Sense::click_and_drag());
         let scale = ui.ctx().pixels_per_point();
+        let really = super::is_held(ui);
         let (now, dt, window, pressed, local_ptr) = ui.input(|i| {
             (
                 i.time,
                 i.stable_dt.clamp(0.001, 0.06),
                 i.viewport().outer_rect,
-                i.pointer.any_down(),
+                i.pointer.any_down() && really,
                 i.pointer.interact_pos(),
             )
         });
@@ -342,7 +343,7 @@ impl Liquid {
         let mut passthrough_changed = false;
 
         // Interactive liquid drag: stretches like surface tension near its dock, or detaches smoothly!
-        if response.drag_started_by(PointerButton::Primary) {
+        if response.drag_started_by(PointerButton::Primary) && really {
             self.dragging = true;
             self.os_drag = windows::primary_mouse_down();
             let win_min = window.map_or(Pos2::ZERO, |w| w.min);

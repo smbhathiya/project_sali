@@ -1,6 +1,7 @@
 //! The liquid-glass palette, typography and shared UI components. Cards are see-through, so the
 //! moving colour of the panel (`glass.rs`) shows behind them.
 
+use eframe::egui::style::ScrollStyle;
 use eframe::egui::{
     self, Align2, Button, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
     Frame, Label, Margin, Response, RichText, Sense, Shadow, Stroke, StrokeKind, TextStyle, Theme,
@@ -389,7 +390,15 @@ pub fn install(ctx: &egui::Context) {
         .into();
         s.spacing.item_spacing = vec2(8.0, 8.0);
         s.spacing.button_padding = vec2(12.0, 6.0);
-        s.spacing.scroll.bar_width = 6.0;
+        // No bar beside a list: only a thin line over its edge while the mouse is on the list.
+        let mut scroll = ScrollStyle::floating();
+        scroll.bar_width = 5.0;
+        scroll.floating_width = 2.5;
+        scroll.active_background_opacity = 0.0;
+        scroll.interact_background_opacity = 0.0;
+        scroll.active_handle_opacity = 0.22;
+        scroll.interact_handle_opacity = 0.5;
+        s.spacing.scroll = scroll;
     });
 }
 

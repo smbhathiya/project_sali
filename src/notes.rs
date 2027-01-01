@@ -68,6 +68,13 @@ pub struct Alerts {
     /// Sali reads every answer from Claude aloud, not only answers to spoken questions.
     #[serde(default)]
     pub aloud: bool,
+    /// After a spoken question, listen for the next one.
+    #[serde(default = "yes")]
+    pub keep_listening: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize)]
@@ -97,6 +104,7 @@ impl Notes {
                     warnings: true,
                     sound: true,
                     aloud: false,
+                    keep_listening: true,
                 },
             },
         };

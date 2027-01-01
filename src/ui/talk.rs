@@ -68,7 +68,7 @@ fn content(ui: &mut Ui, talk: &Talk, microphone: bool) -> Option<Pressed> {
     let (picture, color, title) = match talk {
         Talk::Listening(_) => (icon::MIC, c.danger, "I'm listening"),
         Talk::Thinking(_) => (icon::CHAT, c.accent, "Let me think"),
-        Talk::Answer(..) => (icon::CHAT, c.accent, "Sali"),
+        Talk::Answer(..) | Talk::Again(_) => (icon::CHAT, c.accent, "Sali"),
         Talk::Trouble(_) => (icon::WARNING, c.warn, "That didn't work"),
     };
     ui.horizontal(|ui| {
@@ -100,12 +100,16 @@ fn content(ui: &mut Ui, talk: &Talk, microphone: bool) -> Option<Pressed> {
                 ui.add(Label::new(theme::quiet(question)).truncate());
             });
         }
-        Talk::Answer(text, _) | Talk::Trouble(text) => {
+        Talk::Answer(text, _) | Talk::Again(text) | Talk::Trouble(text) => {
             ScrollArea::vertical()
                 .max_height(TALLEST)
                 .min_scrolled_height(TALLEST)
                 .show(ui, |ui| ui.label(text));
         }
+    }
+    if matches!(talk, Talk::Again(_)) {
+        let text = muted("I'm still listening. Ask more, or say \"stop\".");
+        theme::icon_line(ui, icon::MIC, c.danger, text);
     }
     if matches!(talk, Talk::Answer(..) | Talk::Trouble(_)) {
         ui.horizontal(|ui| {

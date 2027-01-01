@@ -37,6 +37,8 @@ pub struct Snapshot {
     pub upload: u64,
     /// Every running app, biggest memory user first.
     pub apps: Vec<AppUse>,
+    /// How full the battery is in percent, and whether it is charging.
+    pub battery: Option<(u8, bool)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,6 +49,12 @@ pub enum Load {
 }
 
 impl Snapshot {
+    /// The program that uses the most memory.
+    pub fn biggest(&self) -> Option<String> {
+        let name = &self.apps.first()?.name;
+        Some(name.trim_end_matches(".exe").into())
+    }
+
     pub fn memory_percent(&self) -> f32 {
         percent(self.memory_used, self.memory_total)
     }
@@ -145,6 +153,7 @@ fn sample_forever(shared: &Mutex<Snapshot>) -> Result<(), sysinfo::Error> {
         });
         let snapshot = Snapshot {
             ready: true,
+            battery: crate::windows::battery(),
             cpu,
             cpu_history: history.clone(),
             memory_used: system.used_memory(),

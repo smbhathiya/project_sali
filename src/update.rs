@@ -29,6 +29,20 @@ pub struct Release {
     sha256: String,
 }
 
+#[cfg(test)]
+impl Release {
+    pub fn pretend(version: &str) -> Self {
+        Self {
+            version: version.into(),
+            page: String::new(),
+            name: String::new(),
+            link: String::new(),
+            size: 1,
+            sha256: String::new(),
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Answer {
     tag_name: String,

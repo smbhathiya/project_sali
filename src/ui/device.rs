@@ -1,5 +1,6 @@
 //! The Monitor tab: live system health cards, smooth CPU sparkline and top memory apps.
 
+use super::boost::Boost;
 use super::theme::{self, bold, icon, muted};
 use crate::format::bytes;
 use crate::monitor::{HISTORY, Load, Snapshot, percent};
@@ -21,7 +22,7 @@ pub struct Device {
 }
 
 impl Device {
-    pub fn show(&mut self, ui: &mut Ui, s: &Snapshot) {
+    pub fn show(&mut self, ui: &mut Ui, s: &Snapshot, boost: &Boost) {
         if !s.ready {
             theme::card(ui, |ui| {
                 ui.label(muted("Taking the first device reading…"));
@@ -55,6 +56,8 @@ impl Device {
         theme::card(ui, |ui| {
             let used = format!("{} / {}", bytes(s.memory_used), bytes(s.memory_total));
             theme::meter(ui, icon::MEMORY, "Memory", &used, s.memory_percent());
+            ui.add_space(4.0);
+            boost.show(ui, s.biggest());
             for d in s.disks.iter().filter(|d| d.total > 0) {
                 ui.add_space(4.0);
                 let free = format!("{} free", bytes(d.total.saturating_sub(d.used)));

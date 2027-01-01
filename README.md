@@ -3,7 +3,8 @@
 A small Windows desktop companion: a liquid-glass pill at the top of the screen, or Sali
 herself standing at the bottom. Either one opens a liquid-glass panel.
 
-- **Monitor**: processor, memory, disks, network and the apps that use the most memory. You
+- **Monitor**: processor, memory, disks, network and the apps that use the most memory. **Boost memory**
+  makes background apps give back memory they aren't using, without closing them. You
   can ask an app to close from here.
 - **Clean**: measures and clears temporary files, browser caches, graphics caches and crash
   reports.
@@ -26,7 +27,8 @@ The setup isn't signed, so Windows may warn about an unknown publisher. Press **
 ## Update it
 
 Sali asks GitHub for a new version when she starts and every six hours, and tells you when there
-is one. **Update now** downloads the setup, compares it with GitHub's checksum and installs it. She
+is one. A card below the pill has the
+button too. **Update now** downloads the setup, compares it with GitHub's checksum and installs it. She
 closes for a moment and comes back, and your notes, chats and settings stay. **Check now** is in
 Settings. Nothing is installed until you press the button.
 
@@ -60,7 +62,8 @@ Write a note in the Notes tab and choose when to be reminded, or **No** for a pl
 reminder pops up in the top right corner and stays until you press **Done** or **In 10 minutes**.
 
 - Reminders need Sali to be running. One that was missed shows the next time you start her.
-- New messages from people, and nearly full memory or disks, pop up too. Settings turns these
+- New messages from people, nearly full memory or disks, a low battery and a processor that is
+  busy for long pop up too, with a button that helps, such as **Boost now**. Settings turns these
   and the sound off.
 - Nothing pops up while the screen is locked, or filled by a game or a presentation. It waits.
 - Notes are saved in `%LOCALAPPDATA%\Sali\notes.dat`, encrypted for your Windows account.
@@ -90,7 +93,9 @@ answer, turn on **Read every answer aloud** in Settings.
 
 The pill has a microphone too. Press it and ask: when you pause, Sali sends the question herself.
 Her answer appears below the pill while she reads it aloud. Press the microphone again to send
-sooner, or to ask something else.
+sooner, or to ask something else. After an answer she listens for the next question for a few
+seconds, so you can go on without pressing it. Say "stop" or "thank you" to end. You can turn this
+off in Settings.
 
 The microphone buttons only show while a microphone is connected.
 

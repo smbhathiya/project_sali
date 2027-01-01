@@ -14,8 +14,11 @@ use windows_sys::Win32::Graphics::Gdi::{
     SetWindowRgn,
 };
 use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
+use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows_sys::Win32::System::ProcessStatus::{K32EmptyWorkingSet, K32EnumProcesses};
+use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateMutexW, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
     QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
@@ -24,7 +27,7 @@ use windows_sys::Win32::UI::Shell::{
     QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState, SetWindowSubclass,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetCursorPos,
+    EnumThreadWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow,
     GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
     GetWindowThreadProcessId, IsWindow, IsWindowVisible, MB_ICONASTERISK, PostMessageW,
     SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -129,6 +132,62 @@ pub fn close_app(name: &str) -> Result<String, String> {
     Ok(format!("{name} closed."))
 }
 
+fn free_memory() -> u64 {
+    // SAFETY: dwLength is set as the API requires and the struct is fully initialised.
+    unsafe {
+        let mut m: MEMORYSTATUSEX = std::mem::zeroed();
+        m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        GlobalMemoryStatusEx(&mut m);
+        m.ullAvailPhys
+    }
+}
+
+/// Makes background programs give back memory they aren't using right now. Nothing is closed or
+/// lost: Windows loads a part again when it is needed. Returns how many bytes became free.
+pub fn boost_memory() -> u64 {
+    let before = free_memory();
+    let mut front = 0;
+    // SAFETY: only asks which program you are using.
+    unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut front) };
+    let front = process_name(front);
+    let mut pids = vec![0u32; 8192];
+    let mut used = 0;
+    // SAFETY: the size given is the real size of the list, in bytes.
+    unsafe { K32EnumProcesses(pids.as_mut_ptr(), (pids.len() * 4) as u32, &mut used) };
+    pids.truncate(used as usize / 4);
+    for pid in pids {
+        // Leave the program you are using alone, so that it stays fast.
+        if pid == 0 || pid == std::process::id() || (front.is_some() && process_name(pid) == front) {
+            continue;
+        }
+        // SAFETY: the handle is checked and closed. Windows refuses programs of other users.
+        unsafe {
+            let handle = OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_QUOTA,
+                0,
+                pid,
+            );
+            if !handle.is_null() {
+                K32EmptyWorkingSet(handle);
+                CloseHandle(handle);
+            }
+        }
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    free_memory().saturating_sub(before)
+}
+
+/// How full the battery is in percent, and whether it is charging. None without a battery.
+pub fn battery() -> Option<(u8, bool)> {
+    // SAFETY: fills a struct that is a valid place for the result.
+    unsafe {
+        let mut s: SYSTEM_POWER_STATUS = std::mem::zeroed();
+        let known = GetSystemPowerStatus(&mut s) != 0 && s.BatteryLifePercent <= 100;
+        // Bit 128 says that there is no battery.
+        (known && s.BatteryFlag & 128 == 0).then_some((s.BatteryLifePercent, s.ACLineStatus == 1))
+    }
+}
+
 /// Usable screen area (without the taskbar) around a point: left, top, right, bottom pixels.
 pub fn work_area(x: i32, y: i32) -> Option<[i32; 4]> {
     // SAFETY: cbSize is set as the API requires and the struct is fully initialised.
@@ -141,8 +200,18 @@ pub fn work_area(x: i32, y: i32) -> Option<[i32; 4]> {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// What a test says about the mouse: where it is, and whether the main button is down.
+    pub static PRETEND: std::cell::Cell<Option<((i32, i32), bool)>> = const { std::cell::Cell::new(None) };
+}
+
 /// Mouse position on the whole desktop, in pixels.
 pub fn cursor() -> Option<(i32, i32)> {
+    #[cfg(test)]
+    if let Some((at, _)) = PRETEND.get() {
+        return Some(at);
+    }
     let mut at = POINT { x: 0, y: 0 };
     // SAFETY: `at` is a valid place for the result.
     (unsafe { GetCursorPos(&mut at) } != 0).then_some((at.x, at.y))
@@ -170,6 +239,10 @@ pub fn is_ours(x: i32, y: i32) -> bool {
 
 /// True while the primary mouse button is physically held down anywhere on the desktop.
 pub fn primary_mouse_down() -> bool {
+    #[cfg(test)]
+    if let Some((_, down)) = PRETEND.get() {
+        return down;
+    }
     // SAFETY: Both Win32 queries read global input state without side effects.
     unsafe {
         let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
@@ -296,6 +369,12 @@ pub fn is_first_instance() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "makes the programs on this PC give back memory"]
+    fn live_boost_frees_memory() {
+        println!("freed {} MB", boost_memory() / 1_000_000);
+    }
 
     #[test]
     fn windows_itself_cannot_be_closed() {

@@ -5,6 +5,7 @@ mod acting;
 mod avatar;
 mod chat;
 mod clean;
+mod boost;
 mod device;
 mod files;
 mod glass;
@@ -142,6 +143,7 @@ pub struct App {
     liquid: liquid::Liquid,
     glass: glass::Glass,
     device: device::Device,
+    boost: boost::Boost,
     clean: clean::Clean,
     chat: chat::Chat,
     people: people::People,
@@ -299,6 +301,7 @@ impl App {
             liquid: liquid::Liquid::new(liquid_shader),
             glass,
             device: Default::default(),
+            boost: Default::default(),
             clean: Default::default(),
             chat,
             people,
@@ -342,6 +345,7 @@ impl App {
                 warnings: true,
                 sound: true,
                 aloud: false,
+                keep_listening: true,
             },
         }
     }
@@ -355,6 +359,9 @@ impl App {
         if alerts.warnings {
             found.into_iter().for_each(|news| self.notices.push(news));
         }
+        if let Some(news) = self.boost.news() {
+            self.notices.push(news);
+        }
         if !windows::can_interrupt() {
             self.notices.hold();
             return;
@@ -362,8 +369,31 @@ impl App {
         let minute = clock::now();
         let due = self.notes.as_ref().map_or(vec![], |n| n.due(minute));
         let area = screen(ctx, win.map_or(Pos2::ZERO, |w| w.center()));
-        let pill = self.free_pill(win).filter(|_| self.chat.talk().is_none());
+        let liquid = self.shown && self.mode == AvatarMode::Liquid;
+        let docked = self.panel && self.panel_at.is_none();
+        let taken = liquid && (docked || self.chat.talk().is_some());
+        if taken && due.is_empty() {
+            // The place below the pill is taken. News waits until it is free.
+            self.notices.hold();
+            return;
+        }
+        let pill = win
+            .filter(|_| liquid && !taken)
+            .map(|w| Rect::from_center_size(w.center(), self.liquid.pill_size()));
         let out = self.notices.show(ctx, &self.glass, area, pill, &due, minute);
+        if !self.notices.is_showing() && self.update.has_card() {
+            let size = vec2(notice::WIDTH, self.update.height);
+            let (at, tail) = match pill {
+                Some(pill) => {
+                    let (at, tail) = below_or_above(pill, size, area);
+                    (at, Some(tail))
+                }
+                None => (pos2(area.right() - size.x, area.top()), None),
+            };
+            if self.update.card(ctx, &self.glass, at, tail) {
+                self.clean_frames = self.clean_frames.max(4);
+            }
+        }
         if out.reshaped {
             self.clean_frames = self.clean_frames.max(4);
         }
@@ -377,9 +407,12 @@ impl App {
             (Some(notice::Pressed::Done(id)), Ok(notes)) => notes.done(id, minute),
             (Some(notice::Pressed::Snooze(id)), Ok(notes)) => notes.snooze(id, minute),
             (Some(notice::Pressed::Open(target)), _) => match target {
-                notice::Target::Monitor => self.open(Tab::Monitor),
+                notice::Target::Memory => {
+                    self.boost.start(ctx, self.tools.monitor.snapshot().biggest(), true);
+                }
+                notice::Target::Battery => {}
+                notice::Target::Monitor | notice::Target::Processor => self.open(Tab::Monitor),
                 notice::Target::Clean => self.open(Tab::Clean),
-                notice::Target::Update => self.open(Tab::Settings),
                 notice::Target::Chat(to) => {
                     self.people.go_to(to);
                     self.open(Tab::People);
@@ -695,7 +728,7 @@ impl App {
                     .id_salt("tab")
                     .auto_shrink(false)
                     .show(ui, |ui| {
-                        self.device.show(ui, &self.tools.monitor.snapshot())
+                        self.device.show(ui, &self.tools.monitor.snapshot(), &self.boost)
                     });
             }
         }
@@ -732,7 +765,7 @@ impl App {
                 theme::heading(ui, icons::BELL, "Notifications");
                 let mut alerts = notes.alerts();
                 ui.checkbox(&mut alerts.messages, "New messages from people");
-                ui.checkbox(&mut alerts.warnings, "Memory or disk almost full");
+                ui.checkbox(&mut alerts.warnings, "Full memory or disk, low battery, busy processor");
                 ui.checkbox(&mut alerts.sound, "Play a sound");
                 ui.label(theme::muted(
                     "Reminders always show. They wait while the screen is locked or filled by a game or presentation.",
@@ -744,6 +777,9 @@ impl App {
                 theme::heading(ui, icons::SPEAKER, "Voice");
                 let mut alerts = notes.alerts();
                 ui.checkbox(&mut alerts.aloud, "Read every answer aloud");
+                if self.chat.can_listen() {
+                    ui.checkbox(&mut alerts.keep_listening, "Keep listening after an answer");
+                }
                 ui.label(theme::muted(if self.chat.can_listen() {
                     "Sali always answers aloud when you ask by voice. Press the microphone on the pill or in the Claude tab to speak."
                 } else {
@@ -796,7 +832,9 @@ impl eframe::App for App {
         while let Ok(command) = self.commands.try_recv() {
             self.run(ctx, command);
         }
-        self.chat.aloud = self.alerts().aloud;
+        let alerts = self.alerts();
+        self.chat.aloud = alerts.aloud;
+        self.chat.keep_listening = alerts.keep_listening;
         // The microphone is only on while you can see that it is.
         let pill = self.shown && self.mode == AvatarMode::Liquid;
         if self.panel || !pill {
@@ -808,11 +846,12 @@ impl eframe::App for App {
         self.chat.poll(ctx, ctx.input(|i| i.time));
         match self.update.poll(ctx) {
             update::Happened::Nothing => {}
-            update::Happened::Found(version) => self.notices.push(notice::News {
-                title: format!("Sali {version} is available"),
-                text: "You can update with one click.".into(),
-                target: notice::Target::Update,
-            }),
+            update::Happened::Found => {
+                self.greet(ctx.input(|i| i.time));
+                if self.alerts().sound && windows::can_interrupt() {
+                    windows::chime();
+                }
+            }
             update::Happened::Quit => self.run(ctx, Command::Quit),
         }
         if self.tools.approvals.pending().is_some() && !self.panel {
@@ -830,7 +869,7 @@ impl eframe::App for App {
             (
                 i.viewport().outer_rect,
                 i.time,
-                i.pointer.any_down(),
+                i.pointer.any_down() && (windows::primary_mouse_down() || i.any_touches()),
                 i.focused,
             )
         });
@@ -976,6 +1015,13 @@ fn screen(ctx: &Context, at: Pos2) -> Rect {
 
 fn on_screen(at: Pos2, screen: Rect) -> Pos2 {
     at.min(screen.max - PANEL).max(screen.min)
+}
+
+/// Whether the main button really is down. The window library misses a release outside the
+/// window, so only a finger or a pen is taken at its word.
+fn is_held(ui: &Ui) -> bool {
+    windows::primary_mouse_down()
+        || ui.input(|i| i.any_touches() && i.pointer.primary_down())
 }
 
 fn avatar_on_floor(at: Pos2, size: Vec2, screen: Rect) -> Pos2 {

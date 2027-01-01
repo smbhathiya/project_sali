@@ -1,14 +1,19 @@
 //! Looks for a new version now and then, and installs it when you press a button.
 
+use super::Tail;
+use super::glass::Glass;
+use super::notice::hang;
 use super::theme::{self, icon, muted, strong};
 use crate::format::bytes;
 use crate::update::{self, CURRENT, Release};
-use eframe::egui::{Context, OpenUrl, ProgressBar, Spinner, Ui};
+use eframe::egui::{Context, OpenUrl, Pos2, ProgressBar, Spinner, Ui};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+/// How long the card stays below the pill, in seconds.
+const STAY: f32 = 20.0;
 const AGAIN: Duration = Duration::from_secs(6 * 60 * 60);
 
 enum State {
@@ -27,13 +32,16 @@ pub struct Update {
     /// The version you said "Later" to.
     later: Option<String>,
     told: Option<String>,
+    /// How long the card below the pill still stays, and its height.
+    left: f32,
+    pub height: f32,
 }
 
 #[derive(PartialEq)]
 pub enum Happened {
     Nothing,
     /// There is a new version, and nobody has heard of it yet.
-    Found(String),
+    Found,
     /// The setup waits for Sali to quit.
     Quit,
 }
@@ -46,6 +54,8 @@ impl Default for Update {
             checked: None,
             later: None,
             told: None,
+            left: 0.0,
+            height: 150.0,
         }
     }
 }
@@ -100,10 +110,14 @@ impl Update {
                     self.state = State::Idle;
                     return Happened::Quit;
                 }
-                Ok(Err(e)) => self.state = State::Failed(Some(release.clone()), e),
+                Ok(Err(e)) => {
+                    self.left = STAY;
+                    self.state = State::Failed(Some(release.clone()), e);
+                }
                 Err(TryRecvError::Empty) => {}
                 Err(TryRecvError::Disconnected) => {
                     let why = gone().unwrap_err();
+                    self.left = STAY;
                     self.state = State::Failed(Some(release.clone()), why);
                 }
             },
@@ -113,13 +127,35 @@ impl Update {
             && self.told.as_ref() != Some(&release.version)
         {
             self.told = Some(release.version.clone());
-            return Happened::Found(release.version.clone());
+            self.left = STAY;
+            return Happened::Found;
         }
         Happened::Nothing
     }
 
     pub fn waiting(&self) -> bool {
         matches!(self.state, State::Available(_))
+    }
+
+    /// There is something to show below the pill.
+    pub fn has_card(&self) -> bool {
+        match &self.state {
+            State::Available(r) => self.later.as_ref() != Some(&r.version) && self.left > 0.0,
+            State::Failed(Some(_), _) => self.left > 0.0,
+            State::Installing(..) => true,
+            _ => false,
+        }
+    }
+
+    /// The same as the banner, as a pop-up. True if the window changed its size.
+    pub fn card(&mut self, ctx: &Context, glass: &Glass, at: Pos2, tail: Option<Tail>) -> bool {
+        let mut height = self.height;
+        let shown = hang(ctx, glass, "update", at, tail, &mut height, |ui| {
+            self.body(ui, true)
+        });
+        self.height = height;
+        self.left -= shown.alone;
+        shown.reshaped
     }
 
     /// At the top of every page while there is something new.
@@ -149,7 +185,9 @@ impl Update {
         let (mut check, mut install, mut later) = (false, None, None);
         match &self.state {
             State::Idle => {
-                ui.label(theme::quiet("Sali looks for a new version every few hours."));
+                ui.label(theme::quiet(
+                    "Sali looks for a new version every few hours.",
+                ));
                 check = theme::subtle_button(ui, icon::REFRESH, "Check now").clicked();
             }
             State::Checking(..) => {
@@ -227,6 +265,8 @@ impl Update {
             checked: Some(Instant::now()),
             later: None,
             told: None,
+            left: STAY,
+            height: 150.0,
         }
     }
 }
@@ -245,6 +285,28 @@ mod tests {
             tx.send(Err("offline".into())).unwrap();
             assert!(u.poll(&ctx) == Happened::Nothing);
             assert_eq!(matches!(u.state, State::Failed(None, _)), asked);
+            assert!(!u.has_card());
         }
+    }
+
+    #[test]
+    fn a_new_version_shows_a_card_until_you_say_later() {
+        let (tx, rx) = channel();
+        let mut u = Update::with(State::Checking(false, rx));
+        tx.send(Ok(Some(Release::pretend("9.0.0")))).unwrap();
+        assert!(u.poll(&Context::default()) == Happened::Found);
+        assert!(u.has_card());
+        assert!(
+            u.poll(&Context::default()) == Happened::Nothing,
+            "told once"
+        );
+        u.left = 0.0;
+        assert!(
+            !u.has_card() && u.waiting(),
+            "it leaves, but Settings still has it"
+        );
+        u.left = STAY;
+        u.later = Some("9.0.0".into());
+        assert!(!u.has_card());
     }
 }

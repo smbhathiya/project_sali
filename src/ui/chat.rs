@@ -17,6 +17,10 @@ use std::time::{Duration, Instant};
 
 /// Sali stops listening when nobody has said anything for this long.
 const SILENCE: Duration = Duration::from_secs(12);
+/// How long Sali waits for your next question after an answer.
+const WAIT: Duration = Duration::from_secs(8);
+/// Her own voice has to fade before she listens again.
+const FADE: Duration = Duration::from_millis(500);
 /// A pause this long ends a question that was asked through the pill.
 const PAUSE: Duration = Duration::from_millis(1600);
 
@@ -45,6 +49,11 @@ pub struct Chat {
     microphone: Arc<AtomicBool>,
     /// Read every answer aloud, from the settings.
     pub aloud: bool,
+    /// Listen for the next question after answering a spoken one, from the settings.
+    pub keep_listening: bool,
+    /// Listen again when this answer is over, and since when it is.
+    again: bool,
+    quiet: Option<Instant>,
     /// Read this answer aloud.
     answer_aloud: bool,
     /// The end of the answer, until its sentence is complete.
@@ -61,6 +70,8 @@ pub struct Chat {
 #[derive(Debug, PartialEq)]
 pub enum Talk {
     Listening(String),
+    /// Sali answered, and listens for more.
+    Again(String),
     Thinking(String),
     /// The answer, and whether it is complete and was read.
     Answer(String, bool),
@@ -74,6 +85,8 @@ struct Ear {
     text: String,
     /// All words in the box are certain.
     sure: bool,
+    /// Nobody pressed the microphone for this: it follows an answer.
+    again: bool,
     last: Instant,
 }
 
@@ -95,6 +108,9 @@ impl Chat {
             speaker: Speaker::new(move || wake.request_repaint()),
             microphone: voice::watch_microphones(move || plugged.request_repaint()),
             aloud: false,
+            keep_listening: true,
+            again: false,
+            quiet: None,
             answer_aloud: false,
             unsaid: String::new(),
             ear: None,
@@ -135,6 +151,7 @@ impl Chat {
             listening: voice::listen(move || ctx.request_repaint()),
             text: self.input.clone(),
             sure: true,
+            again: std::mem::take(&mut self.again),
             last: Instant::now(),
         });
     }
@@ -142,12 +159,23 @@ impl Chat {
     /// Turns the microphone off. The words so far stay in the box.
     pub fn stop_listening(&mut self) {
         self.ear = None;
+        self.again = false;
     }
 
     fn hear(&mut self, ctx: &Context) {
         let Some(ear) = &mut self.ear else { return };
         let mut ended = false;
+        let mut goodbye = false;
         while let Ok(heard) = ear.listening.heard.try_recv() {
+            if let (true, Heard::Maybe(text) | Heard::Sure(text)) = (ear.again, &heard)
+                && ear.text.trim().is_empty()
+            {
+                goodbye |= matches!(heard, Heard::Sure(_)) && is_goodbye(text);
+                if is_noise(text) {
+                    self.input.clone_from(&ear.text);
+                    continue;
+                }
+            }
             ear.last = Instant::now();
             match heard {
                 Heard::Maybe(text) => {
@@ -167,8 +195,15 @@ impl Chat {
             }
             self.spoken = true;
         }
-        if !ended && ear.last.elapsed() > SILENCE {
-            if !self.spoken {
+        if goodbye {
+            self.input.clear();
+            self.spoken = false;
+            self.ear = None;
+            return;
+        }
+        let patience = if ear.again { WAIT } else { SILENCE };
+        if !ended && ear.last.elapsed() > patience {
+            if !self.spoken && !ear.again {
                 self.trouble =
                     Some("I didn't hear anything. Check that your microphone is on.".into());
             }
@@ -180,6 +215,22 @@ impl Chat {
             self.send_talk(ctx);
         } else if ended {
             self.ear = None;
+        }
+    }
+
+    /// After a spoken question and its answer, the microphone turns on again by itself.
+    fn go_on(&mut self, ctx: &Context) {
+        if !self.again || self.thinking() || self.speaker.busy() || self.ear.is_some() {
+            self.quiet = None;
+            return;
+        }
+        if !self.can_listen() {
+            self.again = false;
+        } else if self.quiet.get_or_insert_with(Instant::now).elapsed() > FADE {
+            self.spoken = false;
+            self.start_listening(ctx);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(100));
         }
     }
 
@@ -219,7 +270,7 @@ impl Chat {
         let Some(before) = self.talk.take() else {
             return;
         };
-        self.ear = None;
+        self.stop_listening();
         self.trouble = None;
         self.input = joined(&before, &self.input);
     }
@@ -254,7 +305,9 @@ impl Chat {
 
     pub fn talk(&self) -> Option<Talk> {
         self.talk.as_ref()?;
-        if self.ear.is_some() {
+        if let Some(ear) = &self.ear
+            && (!ear.again || !self.input.is_empty())
+        {
             return Some(Talk::Listening(self.input.clone()));
         }
         if let Some(trouble) = &self.trouble {
@@ -274,6 +327,9 @@ impl Chat {
         let answer: Vec<_> = answer.map(|(_, text)| text.trim()).collect();
         if answer.is_empty() && self.thinking() {
             return Some(Talk::Thinking(self.messages[asked].1.clone()));
+        }
+        if self.ear.is_some() {
+            return Some(Talk::Again(answer.join("\n\n")));
         }
         let done = !self.thinking() && !self.speaker.busy();
         Some(Talk::Answer(answer.join("\n\n"), done))
@@ -299,10 +355,12 @@ impl Chat {
         self.clearing = false;
         self.unsaid.clear();
         self.speaker.hush();
+        self.again = false;
     }
 
     pub fn poll(&mut self, ctx: &Context, now: f64) {
         self.hear(ctx);
+        self.go_on(ctx);
         let Some((_, events)) = &self.running else {
             return;
         };
@@ -327,6 +385,7 @@ impl Chat {
                     self.running = None;
                     self.approvals.close();
                     self.say_rest();
+                    self.again &= !self.stopped && problem.is_none();
                     if self.stopped {
                         self.messages.push((From::Note, "Stopped".into()));
                     } else if let Some(problem) = problem {
@@ -354,7 +413,9 @@ impl Chat {
         self.speaker.hush();
         self.unsaid.clear();
         self.trouble = None;
-        self.answer_aloud = self.aloud || std::mem::take(&mut self.spoken);
+        let by_voice = std::mem::take(&mut self.spoken);
+        self.answer_aloud = self.aloud || by_voice;
+        self.again = by_voice && self.keep_listening;
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         self.approvals.open();
@@ -742,6 +803,46 @@ pub(super) fn message_bubble(ui: &mut Ui, mine: bool, last: bool, text: &str, fo
     ui.add_space(if last { 6.0 } else { 3.0 });
 }
 
+fn plain(text: &str) -> String {
+    let keep = |c: &char| c.is_alphanumeric() || *c == ' ' || *c == '\'';
+    text.to_lowercase()
+        .chars()
+        .filter(keep)
+        .collect::<String>()
+        .trim()
+        .into()
+}
+
+/// Ends a talk that goes on by itself.
+fn is_goodbye(text: &str) -> bool {
+    [
+        "stop",
+        "stop listening",
+        "bye",
+        "goodbye",
+        "good bye",
+        "bye bye",
+        "thanks",
+        "thank you",
+        "that's all",
+        "that is all",
+        "never mind",
+    ]
+    .contains(&plain(text).as_str())
+}
+
+/// Speech recognition makes such words out of coughs, steps and music. Nobody pressed the
+/// microphone, so they must not become a question.
+fn is_noise(text: &str) -> bool {
+    plain(text).split(' ').all(|word| {
+        [
+            "", "a", "ah", "an", "and", "at", "but", "eh", "er", "hm", "him", "huh", "i", "if",
+            "in", "it", "mm", "of", "oh", "on", "that", "the", "to", "uh", "um",
+        ]
+        .contains(&word)
+    })
+}
+
 /// Joins what was written before with what was just said.
 fn joined(before: &str, said: &str) -> String {
     match (before.trim_end(), said.trim()) {
@@ -806,6 +907,51 @@ mod tests {
         assert_eq!(chat.talk(), Some(Talk::Trouble("no microphone".into())));
         chat.end_talk();
         assert_eq!(chat.input, "half a thought");
+    }
+
+    #[test]
+    fn listens_again_after_an_answer() {
+        let (mut chat, ctx) = chat();
+        chat.talk = Some(String::new());
+        chat.messages = vec![(From::You, "Hi".into()), (From::Sali, "Hello!".into())];
+        let listens_again = |chat: &mut Chat| {
+            chat.microphone.store(true, SeqCst);
+            chat.again = true;
+            chat.poll(&ctx, 0.0);
+            assert!(!chat.listening(), "her voice fades first");
+            chat.quiet = Some(Instant::now() - FADE * 2);
+            chat.microphone.store(true, SeqCst);
+            chat.poll(&ctx, 0.0);
+            let (say, ears) = voice::pretend();
+            chat.ear.as_mut().unwrap().listening = ears;
+            say
+        };
+        let say = listens_again(&mut chat);
+        assert_eq!(chat.talk(), Some(Talk::Again("Hello!".into())));
+        say.send(Heard::Sure("The".into())).unwrap();
+        chat.poll(&ctx, 0.0);
+        assert!(chat.input.is_empty(), "a cough is no question");
+        say.send(Heard::Maybe("the disk".into())).unwrap();
+        chat.poll(&ctx, 0.0);
+        assert_eq!(chat.talk(), Some(Talk::Listening("the disk".into())));
+        chat.stop_listening();
+        chat.input.clear();
+
+        let say = listens_again(&mut chat);
+        say.send(Heard::Sure("Thank you.".into())).unwrap();
+        chat.poll(&ctx, 0.0);
+        assert!(!chat.listening() && !chat.again, "goodbye");
+        assert_eq!(chat.talk(), Some(Talk::Answer("Hello!".into(), true)));
+
+        let _say = listens_again(&mut chat);
+        chat.ear.as_mut().unwrap().last -= WAIT * 2;
+        chat.poll(&ctx, 0.0);
+        assert_eq!(
+            chat.talk(),
+            Some(Talk::Answer("Hello!".into(), true)),
+            "no complaint"
+        );
+        assert_eq!(chat.messages.len(), 2);
     }
 
     #[test]
