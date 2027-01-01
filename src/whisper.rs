@@ -301,7 +301,7 @@ struct Microphone {
 const HEADER: u32 = size_of::<WAVEHDR>() as u32;
 
 impl Microphone {
-    fn open() -> Result<Self> {
+    fn open(number: u32) -> Result<Self> {
         let format = WAVEFORMATEX {
             wFormatTag: 1,
             nChannels: 1,
@@ -317,7 +317,7 @@ impl Microphone {
         let error = unsafe {
             waveInOpen(
                 Some(&mut device),
-                WAVE_MAPPER,
+                number,
                 &format,
                 None,
                 None,
@@ -390,11 +390,12 @@ impl Drop for Microphone {
 /// Listens to the microphone until `stop`. After `finish`, only what was said so far counts.
 pub fn listen(
     folder: &Path,
+    number: u32,
     stop: &AtomicBool,
     finish: &AtomicBool,
     tell: impl Fn(Heard) + Sync,
 ) -> Result<()> {
-    let mut microphone = Microphone::open()?;
+    let mut microphone = Microphone::open(number)?;
     follow(folder, stop, finish, tell, move || {
         std::thread::sleep(Duration::from_millis(30));
         microphone.read().map(Some)

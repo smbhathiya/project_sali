@@ -1,13 +1,12 @@
 //! Sali's ears and voice: the speech recognition and the voices that come with Windows. Both work
 //! on this PC without the internet, and nothing you say is kept.
 
-use crate::whisper;
-use anyhow::{Context, Result, ensure};
+use crate::{microphone, whisper};
+use anyhow::{Context, Result};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::Duration;
-use windows::Win32::Media::Audio::waveInGetNumDevs;
 use windows::Win32::Media::Speech::*;
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
@@ -20,10 +19,10 @@ const NO_MICROPHONE: &str = "I can't find a microphone. Connect one and try agai
 const PAUSE: Duration = Duration::from_millis(1600);
 
 /// Keeps COM ready on a thread. Make it before, and drop it after, everything that uses COM.
-struct Com(bool);
+pub struct Com(bool);
 
 impl Com {
-    fn new() -> Self {
+    pub fn new() -> Self {
         // SAFETY: a success is paired with `CoUninitialize` on the same thread.
         Self(unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.is_ok())
     }
@@ -38,31 +37,9 @@ impl Drop for Com {
     }
 }
 
-fn make<T: Interface>(class: &GUID) -> windows::core::Result<T> {
+pub fn make<T: Interface>(class: &GUID) -> windows::core::Result<T> {
     // SAFETY: plain creation of a COM object. `T` is asked for, not assumed.
     unsafe { CoCreateInstance(class, None, CLSCTX_ALL) }
-}
-
-fn has_microphone() -> bool {
-    // SAFETY: only counts devices.
-    unsafe { waveInGetNumDevs() > 0 }
-}
-
-/// Is a microphone connected? Stays right when one is plugged in or out.
-pub fn watch_microphones(wake: impl Fn() + Send + 'static) -> Arc<AtomicBool> {
-    let found = Arc::new(AtomicBool::new(false));
-    let shared = Arc::downgrade(&found);
-    std::thread::spawn(move || {
-        while let Some(found) = shared.upgrade() {
-            let now = has_microphone();
-            if found.swap(now, SeqCst) != now {
-                wake();
-            }
-            drop(found);
-            std::thread::sleep(Duration::from_secs(2));
-        }
-    });
-    found
 }
 
 #[derive(Debug, PartialEq)]
@@ -133,9 +110,10 @@ pub fn listen(wake: impl Fn() + Send + Sync + 'static) -> Listening {
             wake();
         };
         let result = match whisper {
-            Some(_) if !has_microphone() => Err(anyhow::anyhow!(NO_MICROPHONE)),
-            Some(folder) => whisper::listen(&folder, &until, &finished, tell),
-            None => microphone().and_then(|from| recognise(from, &until, tell)),
+            Some(folder) => microphone::find()
+                .context(NO_MICROPHONE)
+                .and_then(|m| whisper::listen(&folder, m.number, &until, &finished, tell)),
+            None => source().and_then(|from| recognise(from, &until, tell)),
         };
         tell(Heard::Ended(result.err().map(|e| e.to_string())));
     });
@@ -152,13 +130,13 @@ struct Source {
     _com: Com,
 }
 
-fn microphone() -> Result<Source> {
+fn source() -> Result<Source> {
     let com = Com::new();
-    ensure!(
-        has_microphone(),
-        NO_MICROPHONE
-    );
-    let sound = make(&SpMMAudioIn).context("I can't use your microphone.")?;
+    let microphone = microphone::find().context(NO_MICROPHONE)?;
+    let sound: ISpMMSysAudio = make(&SpMMAudioIn).context("I can't use your microphone.")?;
+    // SAFETY: the object is alive.
+    unsafe { sound.SetDeviceId(microphone.number) }.context("I can't use your microphone.")?;
+    let sound = sound.cast()?;
     Ok(Source { sound, _com: com })
 }
 
@@ -361,7 +339,7 @@ mod tests {
 
     #[test]
     fn says_when_there_is_no_microphone() {
-        if has_microphone() {
+        if microphone::find().is_some() {
             return;
         }
         let ear = listen(|| {});

@@ -104,7 +104,7 @@ impl Chat {
             last_text: f64::NEG_INFINITY,
             clearing: false,
             speaker: Speaker::new(move || wake.request_repaint()),
-            microphone: voice::watch_microphones(move || plugged.request_repaint()),
+            microphone: crate::microphone::watch(move || plugged.request_repaint()),
             aloud: false,
             keep_listening: true,
             again: false,

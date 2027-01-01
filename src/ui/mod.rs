@@ -146,6 +146,8 @@ pub struct App {
     device: device::Device,
     boost: boost::Boost,
     ears: ears::Ears,
+    /// The name of the microphone, for the settings.
+    microphone: Option<String>,
     clean: clean::Clean,
     chat: chat::Chat,
     people: people::People,
@@ -305,6 +307,7 @@ impl App {
             device: Default::default(),
             boost: Default::default(),
             ears: Default::default(),
+            microphone: None,
             clean: Default::default(),
             chat,
             people,
@@ -445,7 +448,7 @@ impl App {
             return;
         };
         let area = screen(ctx, pill.center());
-        let (pressed, reshaped) = self.talk.show(ctx, &self.glass, area, pill, &talk, self.chat.can_listen());
+        let (pressed, reshaped) = self.talk.show(ctx, &self.glass, area, pill, &talk, self.chat.can_listen(), &mut self.ears);
         if reshaped {
             self.clean_frames = self.clean_frames.max(4);
         }
@@ -513,6 +516,7 @@ impl App {
     fn open(&mut self, tab: Tab) {
         self.tab = tab;
         self.panel = true;
+        self.microphone = None;
     }
 
     fn set_avatar_mode(&mut self, ctx: &Context, mode: AvatarMode) {
@@ -709,7 +713,12 @@ impl App {
             self.update.banner(ui);
         }
         match self.tab {
-            Tab::Claude => self.chat.show(ui),
+            Tab::Claude => {
+                if self.chat.listening() || self.ears.getting() {
+                    self.ears.offer(ui);
+                }
+                self.chat.show(ui)
+            }
             Tab::People => self.people.show(ui),
             Tab::Settings => {
                 let list = ScrollArea::vertical().id_salt("settings");
@@ -788,6 +797,15 @@ impl App {
                 } else {
                     "Connect a microphone to talk to Sali. Its button then appears on the pill and in the Claude tab."
                 }));
+                if self.chat.can_listen() {
+                    let name = self.microphone.get_or_insert_with(|| {
+                        crate::microphone::find().map(|m| m.name).unwrap_or_default()
+                    });
+                    let text = theme::muted(format!("I listen through: {name}"));
+                    theme::icon_line(ui, icons::MIC, theme::colors(ui).accent, text);
+                } else {
+                    self.microphone = None;
+                }
                 self.ears.show(ui);
                 notes.set_alerts(alerts);
             });

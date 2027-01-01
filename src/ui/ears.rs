@@ -38,8 +38,7 @@ impl Ears {
         self.state = State::Getting(done, rx);
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
-        let c = theme::colors(ui);
+    fn poll(&mut self) {
         if let State::Getting(_, answer) = &self.state {
             match answer.try_recv() {
                 Ok(Ok(())) => self.state = State::Ready,
@@ -52,6 +51,27 @@ impl Ears {
             let ready = whisper::ready().is_some();
             self.state = if ready { State::Ready } else { State::Missing };
         }
+    }
+
+    pub fn getting(&self) -> bool {
+        matches!(self.state, State::Getting(..))
+    }
+
+    /// Offers Whisper where you talk, until you have it.
+    pub fn offer(&mut self, ui: &mut Ui) {
+        self.poll();
+        if !matches!(self.state, State::Ready | State::Removing) {
+            self.content(ui);
+        }
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) {
+        self.poll();
+        self.content(ui);
+    }
+
+    fn content(&mut self, ui: &mut Ui) {
+        let c = theme::colors(ui);
         if let Some(why) = &self.problem {
             theme::icon_line(ui, icon::WARNING, c.warn, strong(format!("{why}.")));
         }
@@ -59,7 +79,7 @@ impl Ears {
             State::Unknown => {}
             State::Missing => {
                 ui.label(muted(
-                    "Whisper understands spoken English much better, and runs on this PC too.",
+                    "Do I get words wrong? With Whisper I understand English much better. It runs on this PC too.",
                 ));
                 let label = format!("Get Whisper ({})", bytes(whisper::SIZE));
                 if theme::filled(ui, icon::DOWNLOAD, &label, true).clicked() {

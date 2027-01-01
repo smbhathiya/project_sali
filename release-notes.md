@@ -14,6 +14,8 @@ Sali is a small desktop companion for Windows.
 
 ## New in this version
 
+- While you talk, Sali offers **Get Whisper** until you have it, so she gets fewer words wrong.
+- Sali picks a real microphone, never Stereo Mix, and Settings shows which one she listens through.
 - Sali can understand you much better: press **Get Whisper** in Settings, under Voice (190 MB). It runs on your PC, and your voice stays there.
 - Talk on without pressing the microphone again: after each answer, Sali listens for your next question. Say "stop" to end.
 - Updates and all other notifications appear below the pill, and **Update now** works right there.

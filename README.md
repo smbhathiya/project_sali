@@ -99,7 +99,7 @@ off in Settings.
 
 The microphone buttons only show while a microphone is connected.
 
-For much better recognition, press **Get Whisper** in Settings, under Voice. It downloads
+For much better recognition, press **Get Whisper** while you talk to Sali, or in Settings, under Voice. It downloads
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) and its *small* model (190 MB), and checks
 both before using them. Whisper runs on your PC: Sali gives it the sound straight from memory, and
 saves none of it. Your words appear after you pause. Sali tells it to expect English.

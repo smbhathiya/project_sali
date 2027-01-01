@@ -6,6 +6,7 @@ mod cleaner;
 mod clock;
 mod format;
 mod lan;
+mod microphone;
 mod monitor;
 mod notes;
 mod shell;
