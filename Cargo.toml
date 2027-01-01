@@ -1,6 +1,6 @@
 [package]
 name = "project_sali"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 description = "A floating desktop companion that watches your PC, cleans caches and talks to Claude"
 
