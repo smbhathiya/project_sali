@@ -4,7 +4,7 @@
 //! A release needs a tag such as `v0.4.0`, equal to `version` in Cargo.toml, and a setup named
 //! `Sali-Setup-….exe`. The command `release 0.5.0` makes both, on GitHub.
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
@@ -141,32 +141,54 @@ pub fn install(release: &Release, done: &AtomicU64) -> Result<()> {
 }
 
 fn download(release: &Release, folder: &Path, done: &AtomicU64) -> Result<PathBuf> {
-    std::fs::create_dir_all(folder).context("The update can't be saved")?;
     let path = folder.join(&release.name);
-    let mut file = std::fs::File::create(&path).context("The update can't be saved")?;
+    let tell = |size| done.store(size, SeqCst);
+    fetch(&release.link, release.size, &release.sha256, &path, &tell)?;
+    Ok(path)
+}
+
+/// Downloads a file, and keeps it only if it is exactly what was expected.
+pub fn fetch(link: &str, size: u64, sha256: &str, path: &Path, done: &dyn Fn(u64)) -> Result<()> {
+    let result = fetch_unchecked(link, size, path, done).and_then(|found| {
+        ensure!(
+            found == sha256,
+            "The download was damaged on its way, so it was not installed. Try again"
+        );
+        Ok(())
+    });
+    // Windows may still be scanning a new file, and then it can't be deleted yet.
+    for _ in 0..25 {
+        if result.is_ok() || !path.exists() || std::fs::remove_file(path).is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    result
+}
+
+/// Gives the SHA-256 of what arrived.
+fn fetch_unchecked(link: &str, size: u64, path: &Path, done: &dyn Fn(u64)) -> Result<String> {
+    let save = "The download can't be saved";
+    if let Some(folder) = path.parent() {
+        std::fs::create_dir_all(folder).context(save)?;
+    }
+    let mut file = std::fs::File::create(path).context(save)?;
     let broke = "The download broke off. Try again";
-    let mut body = get(&release.link, 30 * 60).context(broke)?;
+    let mut body = get(link, 30 * 60).context(broke)?;
     let mut reader = body.as_reader();
-    let (mut hash, mut block, mut size) = (Sha256::new(), vec![0; 64 * 1024], 0);
+    let (mut hash, mut block, mut have) = (Sha256::new(), vec![0; 64 * 1024], 0);
     loop {
         let n = reader.read(&mut block).context(broke)?;
         if n == 0 {
             break;
         }
-        size += n as u64;
-        ensure!(size <= release.size, "The update is not what was announced");
+        have += n as u64;
+        ensure!(have <= size, "The download is not what was announced");
         hash.update(&block[..n]);
-        file.write_all(&block[..n])
-            .context("The update can't be saved")?;
-        done.store(size, SeqCst);
+        file.write_all(&block[..n]).context(save)?;
+        done(have);
     }
-    drop(file);
-    let found: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if found != release.sha256 {
-        let _ = std::fs::remove_file(&path);
-        bail!("The update was damaged on its way, so it was not installed. Try again");
-    }
-    Ok(path)
+    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 #[cfg(test)]
@@ -199,6 +221,23 @@ mod tests {
         assert!(ask("v0.10.0", "Sali.exe", &good, sum, "0.1.0").is_err());
         assert!(ask("v0.10.0", name, &good, "null", "0.1.0").is_err());
         assert!(ask("newest", name, &good, sum, "0.1.0").is_err());
+    }
+
+    /// Needs no answer from GitHub's API, which allows only 60 questions in an hour.
+    #[test]
+    #[ignore = "needs the internet"]
+    fn live_damaged_download_is_deleted() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("new").join("setup.exe");
+        let setup = "v0.6.0/Sali-Setup-v0.6.0-build-7.exe";
+        let link = format!("https://github.com/{REPO}/releases/download/{setup}");
+        let (size, sum) = (10_513_186, "00");
+        let error = fetch(&link, size, sum, &path, &|_| {}).unwrap_err();
+        assert!(error.to_string().contains("damaged"), "{error:#}");
+        assert!(!path.exists());
+        let error = fetch(&link, 1, sum, &path, &|_| {}).unwrap_err();
+        assert!(error.to_string().contains("announced"), "{error:#}");
+        assert!(!path.exists());
     }
 
     /// Downloads the published setup, but doesn't start it.
