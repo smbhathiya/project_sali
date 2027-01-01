@@ -4,6 +4,7 @@
 use crate::cleaner::{self, CATEGORIES, Category, Cleaner};
 use crate::format::bytes;
 use crate::monitor::Monitor;
+use crate::ui::Action;
 use crate::windows;
 use serde_json::{Value, json};
 use std::sync::mpsc::{Sender, channel};
@@ -12,12 +13,19 @@ use std::time::Duration;
 
 const APPROVAL_TIME: Duration = Duration::from_secs(120);
 
-pub const NAMES: [&str; 5] =
-    ["device_status", "list_apps", "scan_caches", "clean_caches", "close_app"];
+pub const NAMES: [&str; 6] = [
+    "device_status",
+    "list_apps",
+    "scan_caches",
+    "clean_caches",
+    "close_app",
+    "perform",
+];
 
 pub fn definitions() -> Value {
     let none = json!({"type": "object", "properties": {}});
     let ids: Vec<_> = CATEGORIES.iter().map(|c| c.id).collect();
+    let moves = Action::ALL.map(|(_, name)| name);
     json!([
         {"name": NAMES[0], "inputSchema": none,
          "description": "Current CPU, memory, disk and network use of the user's PC."},
@@ -33,6 +41,10 @@ pub fn definitions() -> Value {
          "description": "Ask a program to close its windows normally, so it can offer to save work. Sali asks the user to approve first.",
          "inputSchema": {"type": "object", "required": ["name"], "properties": {
              "name": {"type": "string", "description": "Exact program name from list_apps, such as notepad.exe"}}}},
+        {"name": NAMES[5],
+         "description": "Play one of your body movements on screen, when the user asks for it or it suits the moment.",
+         "inputSchema": {"type": "object", "required": ["move"], "properties": {
+             "move": {"type": "string", "enum": moves}}}},
     ])
 }
 
@@ -57,7 +69,12 @@ pub struct Approvals(Arc<Mutex<Waiting>>);
 
 impl Approvals {
     pub fn pending(&self) -> Option<Request> {
-        self.0.lock().unwrap().requests.first().map(|(r, _)| r.clone())
+        self.0
+            .lock()
+            .unwrap()
+            .requests
+            .first()
+            .map(|(r, _)| r.clone())
     }
 
     pub fn answer(&self, id: u64, allow: bool) {
@@ -88,7 +105,9 @@ impl Approvals {
             }
             waiting.next_id += 1;
             let id = waiting.next_id;
-            waiting.requests.push((Request { id, title, detail }, reply));
+            waiting
+                .requests
+                .push((Request { id, title, detail }, reply));
             id
         };
         wake();
@@ -107,6 +126,8 @@ impl Approvals {
 pub struct Tools {
     pub monitor: Monitor,
     pub approvals: Approvals,
+    /// The next move for the avatar to play.
+    pub act: Arc<Mutex<Option<Action>>>,
     /// Redraws the window when a question appears.
     pub wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -119,6 +140,15 @@ impl Tools {
             "scan_caches" => self.scan_caches(),
             "clean_caches" => self.clean_caches(args),
             "close_app" => self.close_app(args),
+            "perform" => {
+                let action = args["move"]
+                    .as_str()
+                    .and_then(Action::named)
+                    .ok_or("Unknown move.")?;
+                *self.act.lock().unwrap() = Some(action);
+                (self.wake)();
+                Ok("Done.".into())
+            }
             _ => Err(format!("Unknown tool: {name}")),
         }
     }
@@ -170,7 +200,10 @@ impl Tools {
     pub fn blocked_by(&self, category: &Category) -> Option<&'static str> {
         let program = category.program?;
         let running = self.monitor.snapshot().apps;
-        running.iter().any(|a| a.name.eq_ignore_ascii_case(program)).then_some(program)
+        running
+            .iter()
+            .any(|a| a.name.eq_ignore_ascii_case(program))
+            .then_some(program)
     }
 
     fn scan_caches(&self) -> Result<String, String> {
@@ -190,7 +223,10 @@ impl Tools {
         let chosen = parse_categories(args)?;
         for c in &chosen {
             if let Some(program) = self.blocked_by(c) {
-                return Err(format!("{program} must be closed before cleaning {}.", c.name));
+                return Err(format!(
+                    "{program} must be closed before cleaning {}.",
+                    c.name
+                ));
             }
         }
         let cleaner = Cleaner::for_user().ok_or("The app data folder was not found.")?;
@@ -199,7 +235,8 @@ impl Tools {
             .map(|c| format!("{}: {}", c.name, bytes(cleaner.scan(c).bytes)))
             .collect();
         let detail = format!("{}\n\nDeleted files can't be restored.", lines.join("\n"));
-        self.approvals.ask("Delete these cache files?".into(), detail, &*self.wake)?;
+        self.approvals
+            .ask("Delete these cache files?".into(), detail, &*self.wake)?;
 
         let mut done = Vec::new();
         for c in chosen {
@@ -209,19 +246,28 @@ impl Tools {
                 continue;
             }
             let t = cleaner.clean(c);
-            done.push(format!("{}: freed {}, {} files in use", c.name, bytes(t.bytes), t.skipped));
+            done.push(format!(
+                "{}: freed {}, {} files in use",
+                c.name,
+                bytes(t.bytes),
+                t.skipped
+            ));
         }
         Ok(done.join("\n"))
     }
 
     fn close_app(&self, args: &Value) -> Result<String, String> {
-        let name = args["name"].as_str().ok_or("A program name is needed.")?.to_lowercase();
+        let name = args["name"]
+            .as_str()
+            .ok_or("A program name is needed.")?
+            .to_lowercase();
         if !windows::closable_apps().contains(&name) {
             return Err(format!("{name} has no open window that Sali can close."));
         }
         self.approvals.ask(
             format!("Close {name}?"),
-            "All its windows will be asked to close. It can still ask you to save your work.".into(),
+            "All its windows will be asked to close. It can still ask you to save your work."
+                .into(),
             &*self.wake,
         )?;
         windows::close_app(&name)
@@ -229,7 +275,9 @@ impl Tools {
 }
 
 fn parse_categories(args: &Value) -> Result<Vec<&'static Category>, String> {
-    let ids = args["categories"].as_array().ok_or("A list of categories is needed.")?;
+    let ids = args["categories"]
+        .as_array()
+        .ok_or("A list of categories is needed.")?;
     let mut chosen: Vec<&'static Category> = Vec::new();
     for id in ids {
         let id = id.as_str().unwrap_or_default();
@@ -252,7 +300,11 @@ mod tests {
     fn only_known_categories_are_accepted() {
         let ok = parse_categories(&json!({"categories": ["temp", "temp", "edge"]})).unwrap();
         assert_eq!(ok.len(), 2);
-        for bad in [json!({}), json!({"categories": []}), json!({"categories": ["C:\\"]})] {
+        for bad in [
+            json!({}),
+            json!({"categories": []}),
+            json!({"categories": ["C:\\"]}),
+        ] {
             assert!(parse_categories(&bad).is_err());
         }
     }
@@ -279,6 +331,10 @@ mod tests {
         assert!(approvals.ask("t".into(), "d".into(), &|| ()).is_err());
         approvals.open();
         let user = approvals.clone();
-        assert!(approvals.ask("t".into(), "d".into(), &move || user.close()).is_err());
+        assert!(
+            approvals
+                .ask("t".into(), "d".into(), &move || user.close())
+                .is_err()
+        );
     }
 }

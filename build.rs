@@ -5,7 +5,7 @@ mod icon;
 
 /// A single-image .ico file holding 32-bit BMP data.
 fn ico(size: u32) -> Vec<u8> {
-    let rgba = icon::face_rgba(size);
+    let rgba = icon::portrait(size);
     let mask_len = size.div_ceil(32) * 4 * size;
     let image_len = 40 + size * size * 4 + mask_len;
     let mut f = Vec::new();

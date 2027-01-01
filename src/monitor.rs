@@ -159,9 +159,17 @@ fn sample_forever(shared: &Mutex<Snapshot>) -> Result<(), sysinfo::Error> {
             download: (down as f64 / seconds) as u64,
             upload: (up as f64 / seconds) as u64,
             apps: group(
-                system.processes().iter().filter(|(p, _)| p.as_u32() != 0).map(|(_, p)| {
-                    (p.name().to_string_lossy().into_owned(), p.cpu_usage(), p.memory())
-                }),
+                system
+                    .processes()
+                    .iter()
+                    .filter(|(p, _)| p.as_u32() != 0)
+                    .map(|(_, p)| {
+                        (
+                            p.name().to_string_lossy().into_owned(),
+                            p.cpu_usage(),
+                            p.memory(),
+                        )
+                    }),
                 system.cpus().len(),
             ),
         };
@@ -178,12 +186,18 @@ mod tests {
         let rows = [("a.exe", 40.0, 10), ("B.exe", 8.0, 50), ("A.EXE", 40.0, 20)];
         let apps = group(rows.iter().map(|(n, c, m)| (n.to_string(), *c, *m)), 8);
         assert_eq!(apps[0].name, "B.exe");
-        assert_eq!((apps[1].processes, apps[1].memory, apps[1].cpu), (2, 30, 10.0));
+        assert_eq!(
+            (apps[1].processes, apps[1].memory, apps[1].cpu),
+            (2, 30, 10.0)
+        );
     }
 
     #[test]
     fn one_spike_does_not_change_the_mood() {
-        let mut s = Snapshot { memory_total: 100, ..Default::default() };
+        let mut s = Snapshot {
+            memory_total: 100,
+            ..Default::default()
+        };
         s.cpu_history = vec![5.0, 5.0, 5.0, 5.0, 100.0];
         assert_eq!(s.load(), Load::Calm);
         s.cpu_history = vec![95.0; 5];

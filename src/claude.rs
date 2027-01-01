@@ -14,7 +14,7 @@ const CREATE_NEW_CONSOLE: u32 = 0x10;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const SETUP_PAGE: &str = "https://code.claude.com/docs/en/setup";
 
-const INSTRUCTIONS: &str = "You are Sali, a small desktop companion on the user's Windows PC. \
+const INSTRUCTIONS: &str = "You are Sali, a friendly animated 3D girl who stands on the user's Windows desktop. \
 Help with the health of this PC: explain what is using resources, clean caches and close apps. \
 Use your tools for facts instead of guessing. Call an action tool only when the user asked for \
 that action; Sali then shows its own Allow question, so don't ask for a second confirmation in \
@@ -46,7 +46,11 @@ pub fn find() -> Option<PathBuf> {
         return path.is_file().then_some(path);
     }
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-        .map(|p| std::env::split_paths(&p).filter(|d| d.is_absolute()).collect())
+        .map(|p| {
+            std::env::split_paths(&p)
+                .filter(|d| d.is_absolute())
+                .collect()
+        })
         .unwrap_or_default();
     if let Some(home) = std::env::var_os("USERPROFILE") {
         dirs.push(Path::new(&home).join(r".local\bin"));
@@ -54,7 +58,9 @@ pub fn find() -> Option<PathBuf> {
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         dirs.push(Path::new(&local).join(r"Microsoft\WinGet\Links"));
     }
-    dirs.into_iter().map(|d| d.join("claude.exe")).find(|p| p.is_file())
+    dirs.into_iter()
+        .map(|d| d.join("claude.exe"))
+        .find(|p| p.is_file())
 }
 
 pub fn check() -> Connection {
@@ -106,8 +112,8 @@ pub fn send(
     on_event: impl Fn(Event) + Send + 'static,
 ) -> anyhow::Result<Running> {
     let claude = find().ok_or_else(|| anyhow::anyhow!("The Claude CLI is not installed."))?;
-    let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default())
-        .join("ProjectSali");
+    let folder =
+        PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("ProjectSali");
     std::fs::create_dir_all(&folder)?;
     // The token travels in the environment; command lines are visible to other programs.
     let config = json!({"mcpServers": {"sali": {
@@ -121,7 +127,13 @@ pub fn send(
         .args(["-p", "--output-format", "stream-json", "--verbose"])
         .arg("--include-partial-messages")
         // No built-in tools, no personal settings, hooks or other servers: only Sali's tools.
-        .args(["--tools", "", "--strict-mcp-config", "--setting-sources", ""])
+        .args([
+            "--tools",
+            "",
+            "--strict-mcp-config",
+            "--setting-sources",
+            "",
+        ])
         .arg("--disable-slash-commands")
         .args(["--mcp-config", &config.to_string()])
         .args(["--allowedTools", &allowed])
@@ -165,7 +177,11 @@ pub fn send(
         let _ = waiting.lock().unwrap().wait();
         let result = outcome.unwrap_or_else(|| {
             let text = errors.join().unwrap_or_default();
-            Some(if text.is_empty() { "Claude stopped before finishing.".into() } else { text })
+            Some(if text.is_empty() {
+                "Claude stopped before finishing.".into()
+            } else {
+                text
+            })
         });
         on_event(Event::Done(result));
     });
@@ -201,7 +217,11 @@ fn parse(message: &Value) -> Vec<Event> {
             let failed = message["is_error"] == true;
             let reason = text(&message["result"]);
             vec![Event::Done(failed.then(|| {
-                if reason.is_empty() { "Claude could not finish this reply.".into() } else { reason }
+                if reason.is_empty() {
+                    "Claude could not finish this reply.".into()
+                } else {
+                    reason
+                }
             }))]
         }
         _ => vec![],
@@ -242,6 +262,7 @@ mod tests {
         let tools = Tools {
             monitor: Monitor::start(),
             approvals,
+            act: Default::default(),
             wake: Arc::new(move || {
                 if let Some(r) = user.pending() {
                     asked.send(r.title).unwrap();
@@ -253,8 +274,10 @@ mod tests {
         let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/sali.exe");
         let ask = |prompt: &str, session: Option<&str>| {
             let (tx, rx) = channel();
-            let _running =
-                send(prompt, session, &bridge, &helper, move |e| tx.send(e).unwrap()).unwrap();
+            let _running = send(prompt, session, &bridge, &helper, move |e| {
+                tx.send(e).unwrap()
+            })
+            .unwrap();
             let mut events = Vec::new();
             loop {
                 let event = rx.recv_timeout(Duration::from_secs(60)).unwrap();
@@ -266,19 +289,31 @@ mod tests {
                 }
             }
         };
-        let first = ask("How much memory is my PC using? The code word is plum.", None);
+        let first = ask(
+            "How much memory is my PC using? The code word is plum.",
+            None,
+        );
         assert!(first.contains(&Event::Tool("device_status".into())));
         assert_eq!(first.last(), Some(&Event::Done(None)));
         let session = first.iter().find_map(|e| match e {
             Event::Session(id) => Some(id.clone()),
             _ => None,
         });
-        let second = ask("Clean my temp files now, then tell me the code word.", session.as_deref());
+        let second = ask(
+            "Clean my temp files now, then tell me the code word.",
+            session.as_deref(),
+        );
         assert!(second.contains(&Event::Tool("clean_caches".into())));
         assert_eq!(questions.try_recv().unwrap(), "Delete these cache files?");
         let reply: String = second
             .iter()
-            .filter_map(|e| if let Event::Text(t) = e { Some(t.as_str()) } else { None })
+            .filter_map(|e| {
+                if let Event::Text(t) = e {
+                    Some(t.as_str())
+                } else {
+                    None
+                }
+            })
             .collect();
         assert!(reply.to_lowercase().contains("plum"), "{reply}");
     }

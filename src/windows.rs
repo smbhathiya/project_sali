@@ -5,15 +5,22 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, POINT,
 };
+use windows_sys::Win32::Graphics::Dwm::{
+    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+};
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    CreateRectRgn, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
+    SetWindowRgn,
 };
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    CreateMutexW, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GW_OWNER, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindow,
-    IsWindowVisible, PostMessageW, WM_CLOSE,
+    EnumThreadWindows, EnumWindows, GW_OWNER, GetCursorPos, GetWindow, GetWindowRect,
+    GetWindowTextLengthW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW,
+    WM_CLOSE,
 };
 
 /// Parts of Windows itself, and Sali. Closing these would break the desktop.
@@ -103,7 +110,9 @@ pub fn close_app(name: &str) -> Result<String, String> {
     // SAFETY: IsWindow accepts any handle value.
     while windows.iter().any(|&w| unsafe { IsWindow(w) } != 0) {
         if Instant::now() > end {
-            return Ok(format!("{name} is still open. It may be asking to save work."));
+            return Ok(format!(
+                "{name} is still open. It may be asking to save work."
+            ));
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -120,6 +129,44 @@ pub fn work_area(x: i32, y: i32) -> Option<[i32; 4]> {
         let r = (GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.rcWork)?;
         Some([r.left, r.top, r.right, r.bottom])
     }
+}
+
+/// Mouse position on the whole desktop, in pixels.
+pub fn cursor() -> Option<(i32, i32)> {
+    let mut at = POINT { x: 0, y: 0 };
+    // SAFETY: `at` is a valid place for the result.
+    (unsafe { GetCursorPos(&mut at) } != 0).then_some((at.x, at.y))
+}
+
+/// Windows draws a thin frame and shadow around every window, even see-through ones.
+/// Turn that off for ours.
+pub fn remove_outlines() {
+    unsafe extern "system" fn plain(window: HWND, _: LPARAM) -> i32 {
+        let (none, square, no_frame) = (DWMWA_COLOR_NONE, DWMWCP_DONOTROUND, DWMNCRP_DISABLED);
+        // SAFETY: all values are 4 bytes, as these attributes require. Windows 10 ignores them.
+        unsafe {
+            for (name, value) in [
+                (DWMWA_NCRENDERING_POLICY, &raw const no_frame as *const _),
+                (DWMWA_BORDER_COLOR, &raw const none as *const _),
+                (
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    &raw const square as *const _,
+                ),
+            ] {
+                DwmSetWindowAttribute(window, name as u32, value, 4);
+            }
+            // The window library also keeps one line of frame at the top: cut it off.
+            // Windows owns the region after this call.
+            let mut r = std::mem::zeroed();
+            if GetWindowRect(window, &mut r) != 0 {
+                let region = CreateRectRgn(0, 1, r.right - r.left, r.bottom - r.top);
+                SetWindowRgn(window, region, 1);
+            }
+        }
+        1
+    }
+    // SAFETY: only walks the windows of this thread, synchronously.
+    unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(plain), 0) };
 }
 
 /// True for the first running copy. The lock is held until the process ends.

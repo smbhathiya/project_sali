@@ -155,7 +155,11 @@ fn walk(dir: &Path, cutoff: Option<SystemTime>, delete: bool, tally: &mut Tally)
         let path = entry.path();
         // A listing already carries these details, which makes scanning many times faster.
         // They can be slightly out of date, so ask the disk again before deleting.
-        let meta = if delete { fs::symlink_metadata(&path) } else { entry.metadata() };
+        let meta = if delete {
+            fs::symlink_metadata(&path)
+        } else {
+            entry.metadata()
+        };
         let Ok(meta) = meta else {
             continue;
         };
@@ -190,12 +194,19 @@ mod tests {
         fs::write(path, b"12345").unwrap();
         let t = SystemTime::now() - DAY * days_old as u32;
         let times = FileTimes::new().set_modified(t).set_created(t);
-        File::options().write(true).open(path).unwrap().set_times(times).unwrap();
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(times)
+            .unwrap();
     }
 
     fn setup() -> (tempfile::TempDir, Cleaner) {
         let dir = tempfile::tempdir().unwrap();
-        let cleaner = Cleaner { local: dir.path().to_path_buf() };
+        let cleaner = Cleaner {
+            local: dir.path().to_path_buf(),
+        };
         (dir, cleaner)
     }
 
@@ -206,7 +217,14 @@ mod tests {
         write(&old, 3);
         write(&new, 0);
         let temp = category("temp").unwrap();
-        assert_eq!(cleaner.scan(temp), Tally { files: 1, bytes: 5, skipped: 0 });
+        assert_eq!(
+            cleaner.scan(temp),
+            Tally {
+                files: 1,
+                bytes: 5,
+                skipped: 0
+            }
+        );
         assert!(old.exists(), "scanning must not delete");
         assert_eq!(cleaner.clean(temp).files, 1);
         assert!(!old.exists() && new.exists());
@@ -218,7 +236,12 @@ mod tests {
         let file = dir.path().join("Temp/unpacked");
         write(&file, 30);
         let now = FileTimes::new().set_created(SystemTime::now());
-        File::options().write(true).open(&file).unwrap().set_times(now).unwrap();
+        File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_times(now)
+            .unwrap();
         assert_eq!(cleaner.clean(category("temp").unwrap()).files, 0);
         assert!(file.exists());
     }
@@ -258,7 +281,11 @@ mod tests {
         let (dir, cleaner) = setup();
         let file = dir.path().join("Temp/busy");
         write(&file, 3);
-        let _open = File::options().read(true).share_mode(0).open(&file).unwrap();
+        let _open = File::options()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
         let tally = cleaner.clean(category("temp").unwrap());
         assert_eq!((tally.files, tally.bytes, tally.skipped), (0, 0, 1));
     }

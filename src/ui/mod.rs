@@ -1,0 +1,390 @@
+//! Sali's windows: the floating face, the panel beside it and the tray icon.
+
+mod acting;
+mod avatar;
+mod chat;
+mod clean;
+mod device;
+mod person;
+pub mod theme;
+
+pub use acting::Action;
+
+use crate::monitor::{Load, Monitor};
+use crate::tools::{Approvals, Tools};
+use crate::{bridge, icon, windows};
+use eframe::egui::{
+    self, Align, CentralPanel, Context, CornerRadius, Frame, Key, Layout, Margin, Pos2, Rect,
+    ScrollArea, Stroke, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
+};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex};
+use theme::{BG, LINE, MUTED, TEXT, card, strong};
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+const PANEL: Vec2 = vec2(380.0, 590.0);
+const GAP: f32 = 6.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Monitor,
+    Clean,
+    Claude,
+}
+
+enum Command {
+    Toggle,
+    ShowHide,
+    Open(Tab),
+    Quit,
+}
+
+pub struct App {
+    tools: Tools,
+    avatar: avatar::Avatar,
+    device: device::Device,
+    clean: clean::Clean,
+    chat: chat::Chat,
+    commands: Receiver<Command>,
+    _tray: TrayIcon,
+    tab: Tab,
+    panel: bool,
+    /// The panel window was just created.
+    panel_new: bool,
+    visible: bool,
+    placed: bool,
+    quitting: bool,
+}
+
+pub fn options() -> eframe::NativeOptions {
+    let icon = egui::IconData {
+        rgba: icon::portrait(64),
+        width: 64,
+        height: 64,
+    };
+    eframe::NativeOptions {
+        renderer: eframe::Renderer::Glow,
+        viewport: ViewportBuilder::default()
+            .with_title("Sali")
+            .with_icon(icon)
+            .with_inner_size(avatar::SIZE)
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_has_shadow(false)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_always_on_top(),
+        ..Default::default()
+    }
+}
+
+/// The tray icon and the commands it sends. Must run on the window thread.
+fn tray(ctx: &Context) -> anyhow::Result<(TrayIcon, Receiver<Command>)> {
+    let menu = Menu::new();
+    for (id, text) in [
+        ("show", "Show or hide Sali"),
+        ("", ""),
+        ("monitor", "Monitor"),
+        ("clean", "Clean"),
+        ("claude", "Claude"),
+        ("", ""),
+        ("quit", "Quit"),
+    ] {
+        if id.is_empty() {
+            menu.append(&PredefinedMenuItem::separator())?;
+        } else {
+            menu.append(&MenuItem::with_id(id, text, true, None))?;
+        }
+    }
+    let (tx, commands) = channel();
+    let (menu_tx, menu_ctx) = (tx.clone(), ctx.clone());
+    MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+        let command = match event.id.0.as_str() {
+            "show" => Command::ShowHide,
+            "monitor" => Command::Open(Tab::Monitor),
+            "clean" => Command::Open(Tab::Clean),
+            "claude" => Command::Open(Tab::Claude),
+            _ => Command::Quit,
+        };
+        let _ = menu_tx.send(command);
+        menu_ctx.request_repaint();
+    })));
+    let click_ctx = ctx.clone();
+    TrayIconEvent::set_event_handler(Some(move |event| {
+        if let TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } = event
+        {
+            let _ = tx.send(Command::Toggle);
+            click_ctx.request_repaint();
+        }
+    }));
+    let tray = TrayIconBuilder::new()
+        .with_tooltip("Sali")
+        .with_icon(tray_icon::Icon::from_rgba(icon::portrait(32), 32, 32)?)
+        .with_menu(Box::new(menu))
+        .with_menu_on_left_click(false)
+        .build()?;
+    Ok((tray, commands))
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext) -> anyhow::Result<Self> {
+        let ctx = &cc.egui_ctx;
+        theme::install(ctx);
+        let gl = cc
+            .gl
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("OpenGL is not available"))?;
+        let person = person::Person::new(gl).map_err(anyhow::Error::msg)?;
+        let (tray, commands) = tray(ctx)?;
+        let wake = ctx.clone();
+        let tools = Tools {
+            monitor: Monitor::start(),
+            approvals: Approvals::default(),
+            act: Arc::new(Mutex::new(Some(Action::Greet))),
+            wake: Arc::new(move || wake.request_repaint()),
+        };
+        let bridge = bridge::start(tools.clone())?;
+        let helper = std::env::current_exe()?;
+        let chat = chat::Chat::new(ctx, bridge, helper, tools.approvals.clone());
+        Ok(Self {
+            tools,
+            avatar: avatar::Avatar::new(person),
+            device: Default::default(),
+            clean: Default::default(),
+            chat,
+            commands,
+            _tray: tray,
+            tab: Tab::Monitor,
+            panel: false,
+            panel_new: false,
+            visible: true,
+            placed: false,
+            quitting: false,
+        })
+    }
+
+    fn set_visible(&mut self, ctx: &Context, visible: bool) {
+        self.visible = visible;
+        self.panel &= visible;
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Visible(visible));
+    }
+
+    fn open(&mut self, ctx: &Context, tab: Tab) {
+        self.tab = tab;
+        self.set_visible(ctx, true);
+        self.panel = true;
+    }
+
+    fn run(&mut self, ctx: &Context, command: Command) {
+        match command {
+            Command::ShowHide => self.set_visible(ctx, !self.visible),
+            Command::Toggle if self.panel => self.panel = false,
+            Command::Toggle => self.open(ctx, self.tab),
+            Command::Open(tab) => self.open(ctx, tab),
+            Command::Quit => {
+                self.quitting = true;
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn panel(&mut self, ctx: &Context, face: Rect) {
+        let builder = ViewportBuilder::default()
+            .with_title("Sali panel")
+            .with_position(beside(face, screen(ctx, face.center())))
+            .with_inner_size(PANEL)
+            .with_decorations(false)
+            .with_transparent(true)
+            .with_has_shadow(false)
+            .with_resizable(false)
+            .with_taskbar(false)
+            .with_always_on_top();
+        ctx.show_viewport_immediate(ViewportId::from_hash_of("panel"), builder, |ui, _| {
+            let frame = Frame::new()
+                .fill(BG)
+                .stroke(Stroke::new(1.0, LINE))
+                .corner_radius(CornerRadius::same(14))
+                .inner_margin(Margin::same(14));
+            CentralPanel::default()
+                .frame(frame)
+                .show(ui, |ui| self.panel_content(ui));
+            if std::mem::take(&mut self.panel_new) {
+                windows::remove_outlines();
+            }
+            let close = ui.input(|i| i.key_pressed(Key::Escape) || i.viewport().close_requested());
+            if close {
+                self.panel = false;
+            }
+        });
+    }
+
+    fn panel_content(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            for (tab, name) in [
+                (Tab::Monitor, "Monitor"),
+                (Tab::Clean, "Clean"),
+                (Tab::Claude, "Claude"),
+            ] {
+                let on = self.tab == tab;
+                let text = strong(name).color(if on { TEXT } else { MUTED });
+                if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                    self.tab = tab;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.button("×").on_hover_text("Close panel").clicked() {
+                    self.panel = false;
+                }
+            });
+        });
+        ui.add_space(4.0);
+        if let Some(request) = self.tools.approvals.pending() {
+            self.question(ui, &request);
+        }
+        match self.tab {
+            Tab::Claude => self.chat.show(ui),
+            tab => {
+                ScrollArea::vertical()
+                    .id_salt("tab")
+                    .auto_shrink(false)
+                    .show(ui, |ui| {
+                        if tab == Tab::Monitor {
+                            self.device.show(ui, &self.tools.monitor.snapshot());
+                        } else {
+                            self.clean.show(ui, &self.tools);
+                        }
+                    });
+            }
+        }
+    }
+
+    /// Claude wants to change something: only these buttons can let it.
+    fn question(&self, ui: &mut Ui, request: &crate::tools::Request) {
+        card(ui, |ui| {
+            ui.label(strong(&request.title));
+            ui.label(&request.detail);
+            ui.horizontal(|ui| {
+                if theme::filled(ui, "Allow", true).clicked() {
+                    self.tools.approvals.answer(request.id, true);
+                }
+                if ui.button("Deny").clicked() {
+                    self.tools.approvals.answer(request.id, false);
+                }
+            });
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
+    /// Also runs while Sali is hidden, so the tray and a running chat keep working.
+    fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        while let Ok(command) = self.commands.try_recv() {
+            self.run(ctx, command);
+        }
+        self.chat.poll(ctx.input(|i| i.time));
+        if self.tools.approvals.pending().is_some() && !self.panel {
+            self.open(ctx, Tab::Claude);
+        }
+        if ctx.input(|i| i.viewport().close_requested()) && !self.quitting {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.set_visible(ctx, false);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let face = ctx.input(|i| i.viewport().outer_rect);
+        if let (false, Some(face)) = (self.placed, face) {
+            let screen = screen(&ctx, face.center());
+            // Stand on the taskbar, at the right.
+            let at = pos2(
+                screen.right() - face.width() - 8.0,
+                screen.bottom() - face.height(),
+            );
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
+            windows::remove_outlines();
+            self.placed = true;
+        }
+        let now = ctx.input(|i| i.time);
+        if let Some(action) = self.tools.act.lock().unwrap().take() {
+            self.avatar.play(action, now);
+        }
+        let talking = self.chat.talking(now);
+        let mood = acting::Mood {
+            thinking: self.chat.thinking() && !talking,
+            asking: self.tools.approvals.pending().is_some(),
+            talking,
+            worry: match self.tools.monitor.snapshot().load() {
+                Load::Calm => 0.0,
+                Load::Busy => 0.5,
+                Load::Strained => 1.0,
+            },
+        };
+        if self.avatar.show(ui, mood) {
+            self.panel = !self.panel;
+        }
+        if let (true, Some(face)) = (self.panel && self.visible, face) {
+            let body = Rect::from_center_size(face.center(), vec2(avatar::BODY.x, face.height()));
+            self.panel(&ctx, body);
+        } else {
+            self.panel_new = true;
+        }
+    }
+}
+
+/// The usable part of the screen that holds this point, in egui points.
+fn screen(ctx: &Context, at: Pos2) -> Rect {
+    let scale = ctx.pixels_per_point();
+    match windows::work_area((at.x * scale) as i32, (at.y * scale) as i32) {
+        Some([l, t, r, b]) => Rect::from_min_max(
+            pos2(l as f32 / scale, t as f32 / scale),
+            pos2(r as f32 / scale, b as f32 / scale),
+        ),
+        None => Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0)),
+    }
+}
+
+/// Put the panel on the side of the face that has room, fully on screen.
+fn beside(face: Rect, screen: Rect) -> Pos2 {
+    let left = face.left() - GAP - PANEL.x;
+    let x = if left >= screen.left() {
+        left
+    } else {
+        face.right() + GAP
+    };
+    let y = (face.center().y - PANEL.y / 2.0)
+        .min(screen.bottom() - PANEL.y - 8.0)
+        .max(screen.top() + 8.0);
+    pos2(x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panel_stays_on_screen() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1040.0));
+        let size = avatar::SIZE;
+        for at in [
+            pos2(1762.0, 0.0),
+            pos2(0.0, 700.0),
+            pos2(1762.0, 700.0),
+            pos2(300.0, 400.0),
+        ] {
+            let face = Rect::from_min_size(at, size);
+            let panel = Rect::from_min_size(beside(face, screen), PANEL);
+            assert!(screen.contains_rect(panel), "{at:?}");
+            assert!(!panel.intersects(face), "{at:?}");
+        }
+    }
+}

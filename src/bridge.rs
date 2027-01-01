@@ -26,7 +26,10 @@ pub fn start(tools: Tools) -> anyhow::Result<Bridge> {
     let mut secret = [0u8; 32];
     getrandom::fill(&mut secret).map_err(|e| anyhow::anyhow!("no random numbers: {e}"))?;
     let token: String = secret.iter().map(|b| format!("{b:02x}")).collect();
-    let bridge = Bridge { port: listener.local_addr()?.port(), token: token.clone() };
+    let bridge = Bridge {
+        port: listener.local_addr()?.port(),
+        token: token.clone(),
+    };
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let (tools, token) = (tools.clone(), token.clone());
@@ -39,7 +42,9 @@ pub fn start(tools: Tools) -> anyhow::Result<Bridge> {
 fn serve(mut stream: TcpStream, tools: &Tools, token: &str) -> Option<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
     let mut line = String::new();
-    BufReader::new((&stream).take(MAX_MESSAGE)).read_line(&mut line).ok()?;
+    BufReader::new((&stream).take(MAX_MESSAGE))
+        .read_line(&mut line)
+        .ok()?;
     let request: Value = serde_json::from_str(&line).ok()?;
     if request["token"].as_str() != Some(token) {
         return None;
@@ -55,7 +60,11 @@ fn forward(tool: &str, args: &Value) -> anyhow::Result<Value> {
     let port: u16 = std::env::var(PORT_ENV)?.parse()?;
     let token = std::env::var(TOKEN_ENV)?;
     let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
-    writeln!(stream, "{}", json!({"token": token, "tool": tool, "args": args}))?;
+    writeln!(
+        stream,
+        "{}",
+        json!({"token": token, "tool": tool, "args": args})
+    )?;
     let mut line = String::new();
     BufReader::new(stream).read_line(&mut line)?;
     Ok(serde_json::from_str(&line)?)
@@ -76,10 +85,7 @@ pub fn run_mcp() -> io::Result<()> {
     Ok(())
 }
 
-fn respond(
-    message: &Value,
-    call: impl Fn(&str, &Value) -> anyhow::Result<Value>,
-) -> Option<Value> {
+fn respond(message: &Value, call: impl Fn(&str, &Value) -> anyhow::Result<Value>) -> Option<Value> {
     let id = message.get("id")?; // notifications need no reply
     let params = &message["params"];
     let result = match message["method"].as_str()? {
@@ -91,8 +97,11 @@ fn respond(
         "ping" => json!({}),
         "tools/list" => json!({"tools": tools::definitions()}),
         "tools/call" => {
-            let reply = call(params["name"].as_str().unwrap_or_default(), &params["arguments"])
-                .unwrap_or_else(|_| json!({"text": "Sali is not running.", "failed": true}));
+            let reply = call(
+                params["name"].as_str().unwrap_or_default(),
+                &params["arguments"],
+            )
+            .unwrap_or_else(|_| json!({"text": "Sali is not running.", "failed": true}));
             json!({"content": [{"type": "text", "text": reply["text"]}], "isError": reply["failed"]})
         }
         _ => {
@@ -121,6 +130,7 @@ mod tests {
         let bridge = start(Tools {
             monitor: Default::default(),
             approvals: Default::default(),
+            act: Default::default(),
             wake: Arc::new(|| ()),
         })
         .unwrap();
@@ -140,7 +150,10 @@ mod tests {
             .collect();
         assert_eq!(names, tools::NAMES);
         let message = json!({"id": 2, "method": "tools/call", "params": {"name": "x"}});
-        assert_eq!(respond(&message, call).unwrap()["result"]["content"][0]["text"], "x");
+        assert_eq!(
+            respond(&message, call).unwrap()["result"]["content"][0]["text"],
+            "x"
+        );
         assert!(respond(&json!({"method": "notifications/initialized"}), call).is_none());
         assert!(respond(&json!({"id": 3, "method": "other"}), call).unwrap()["error"].is_object());
     }
