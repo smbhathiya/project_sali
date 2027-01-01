@@ -16,6 +16,8 @@ use std::time::{Duration, Instant};
 
 /// Sali stops listening when nobody has said anything for this long.
 const SILENCE: Duration = Duration::from_secs(12);
+/// A pause this long ends a question that was asked through the pill.
+const PAUSE: Duration = Duration::from_millis(1600);
 
 #[derive(PartialEq)]
 enum From {
@@ -49,6 +51,18 @@ pub struct Chat {
     /// The message in the box was spoken.
     spoken: bool,
     trouble: Option<String>,
+    /// A talk through the pill, with what was in the box before it.
+    talk: Option<String>,
+}
+
+/// Where a talk through the pill stands.
+#[derive(Debug, PartialEq)]
+pub enum Talk {
+    Listening(String),
+    Thinking(String),
+    /// The answer, and whether it is complete and was read.
+    Answer(String, bool),
+    Trouble(String),
 }
 
 /// The microphone is on.
@@ -56,6 +70,8 @@ struct Ear {
     listening: Listening,
     /// What was in the box before, with the words that are certain.
     text: String,
+    /// All words in the box are certain.
+    sure: bool,
     last: Instant,
 }
 
@@ -81,6 +97,7 @@ impl Chat {
             ear: None,
             spoken: false,
             trouble: None,
+            talk: None,
         };
         chat.check(ctx, false);
         chat
@@ -114,6 +131,7 @@ impl Chat {
         self.ear = Some(Ear {
             listening: voice::listen(move || ctx.request_repaint()),
             text: self.input.clone(),
+            sure: true,
             last: Instant::now(),
         });
     }
@@ -123,14 +141,18 @@ impl Chat {
         self.ear = None;
     }
 
-    fn hear(&mut self) {
+    fn hear(&mut self, ctx: &Context) {
         let Some(ear) = &mut self.ear else { return };
         let mut ended = false;
         while let Ok(heard) = ear.listening.heard.try_recv() {
             ear.last = Instant::now();
             match heard {
-                Heard::Maybe(text) => self.input = joined(&ear.text, &text),
+                Heard::Maybe(text) => {
+                    ear.sure = false;
+                    self.input = joined(&ear.text, &text);
+                }
                 Heard::Sure(text) => {
+                    ear.sure = true;
                     ear.text = joined(&ear.text, &text);
                     self.input.clone_from(&ear.text);
                 }
@@ -149,9 +171,104 @@ impl Chat {
             }
             ended = true;
         }
-        if ended {
+        let paused = ear.sure && ear.last.elapsed() > PAUSE;
+        let said = !self.input.trim().is_empty();
+        if self.talk.is_some() && said && self.trouble.is_none() && (paused || ended) {
+            self.send_talk(ctx);
+        } else if ended {
             self.ear = None;
         }
+    }
+
+    fn send_talk(&mut self, ctx: &Context) {
+        let text = std::mem::take(&mut self.input);
+        self.send(ctx, text.trim().into());
+    }
+
+    /// The microphone on the pill. False when Claude isn't connected yet.
+    pub fn press_microphone(&mut self, ctx: &Context) -> bool {
+        if *self.connection.lock().unwrap() != Connection::Connected {
+            return false;
+        }
+        if self.ear.is_some() {
+            // You are done.
+            if self.input.trim().is_empty() {
+                self.end_talk();
+            } else {
+                self.send_talk(ctx);
+            }
+            return true;
+        }
+        if self.running.take().is_some() {
+            self.approvals.close();
+            self.messages.push((From::Note, "Stopped".into()));
+        }
+        self.unsaid.clear();
+        let before = std::mem::take(&mut self.input);
+        self.talk.get_or_insert_with(String::new).push_str(&before);
+        self.spoken = false;
+        self.start_listening(ctx);
+        true
+    }
+
+    /// Goes back to the chat in the panel. What you were writing there returns.
+    pub fn end_talk(&mut self) {
+        let Some(before) = self.talk.take() else {
+            return;
+        };
+        self.ear = None;
+        self.trouble = None;
+        self.input = joined(&before, &self.input);
+    }
+
+    /// The panel gives way to the pill. Words already spoken in the panel stay in its box.
+    pub fn end_talk_in_panel(&mut self) {
+        if self.talk.is_none() {
+            self.stop_listening();
+        }
+    }
+
+    /// Closes the talk, and stops an answer that is still coming.
+    pub fn dismiss_talk(&mut self) {
+        if self.running.take().is_some() {
+            self.approvals.close();
+            self.messages.push((From::Note, "Stopped".into()));
+        }
+        self.input.clear();
+        self.unsaid.clear();
+        self.speaker.hush();
+        self.end_talk();
+    }
+
+    pub fn listening(&self) -> bool {
+        self.ear.is_some()
+    }
+
+    pub fn talk(&self) -> Option<Talk> {
+        self.talk.as_ref()?;
+        if self.ear.is_some() {
+            return Some(Talk::Listening(self.input.clone()));
+        }
+        if let Some(trouble) = &self.trouble {
+            return Some(Talk::Trouble(trouble.clone()));
+        }
+        let asked = self
+            .messages
+            .iter()
+            .rposition(|(from, _)| *from == From::You)?;
+        let after = &self.messages[asked + 1..];
+        if let Some((_, problem)) = after.iter().find(|(from, _)| *from == From::Problem) {
+            return Some(Talk::Trouble(problem.clone()));
+        }
+        let answer = after
+            .iter()
+            .filter(|(from, text)| *from == From::Sali && !text.is_empty());
+        let answer: Vec<_> = answer.map(|(_, text)| text.trim()).collect();
+        if answer.is_empty() && self.thinking() {
+            return Some(Talk::Thinking(self.messages[asked].1.clone()));
+        }
+        let done = !self.thinking() && !self.speaker.busy();
+        Some(Talk::Answer(answer.join("\n\n"), done))
     }
 
     fn say(&mut self, more: &str) {
@@ -176,8 +293,8 @@ impl Chat {
         self.speaker.hush();
     }
 
-    pub fn poll(&mut self, now: f64) {
-        self.hear();
+    pub fn poll(&mut self, ctx: &Context, now: f64) {
+        self.hear(ctx);
         let Some((_, events)) = &self.running else {
             return;
         };
@@ -627,6 +744,90 @@ fn joined(before: &str, said: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn chat() -> (Chat, Context) {
+        let approvals = Approvals::default();
+        let tools = crate::tools::Tools {
+            monitor: crate::monitor::Monitor::start(),
+            approvals: approvals.clone(),
+            act: Default::default(),
+            wake: Arc::new(|| {}),
+        };
+        let bridge = crate::bridge::start(tools).unwrap();
+        let helper = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/debug/sali.exe");
+        let ctx = Context::default();
+        let mut chat = Chat::new(&ctx, bridge, helper, approvals);
+        chat.connection = Arc::new(Mutex::new(Connection::Connected));
+        (chat, ctx)
+    }
+
+    /// Presses the pill's microphone, and gives Sali pretended ears.
+    fn press(chat: &mut Chat, ctx: &Context) -> std::sync::mpsc::Sender<Heard> {
+        assert!(chat.press_microphone(ctx));
+        let (say, ears) = voice::pretend();
+        chat.ear.as_mut().unwrap().listening = ears;
+        say
+    }
+
+    #[test]
+    fn a_talk_through_the_pill_keeps_what_you_were_writing() {
+        let (mut chat, ctx) = chat();
+        *chat.connection.lock().unwrap() = Connection::SignedOut;
+        assert!(!chat.press_microphone(&ctx), "sign in first");
+        *chat.connection.lock().unwrap() = Connection::Connected;
+
+        chat.input = "half a thought".into();
+        let say = press(&mut chat, &ctx);
+        assert_eq!(chat.talk(), Some(Talk::Listening(String::new())));
+        say.send(Heard::Maybe("what is".into())).unwrap();
+        chat.poll(&ctx, 0.0);
+        assert_eq!(chat.talk(), Some(Talk::Listening("what is".into())));
+        chat.ear.as_mut().unwrap().last -= PAUSE * 2;
+        chat.poll(&ctx, 0.0);
+        assert!(chat.listening(), "these words can still change");
+        chat.dismiss_talk();
+        assert!(chat.talk().is_none() && !chat.listening() && chat.messages.is_empty());
+        assert_eq!(chat.input, "half a thought");
+
+        let say = press(&mut chat, &ctx);
+        let why = Some("no microphone".to_string());
+        say.send(Heard::Ended(why)).unwrap();
+        chat.poll(&ctx, 0.0);
+        assert_eq!(chat.talk(), Some(Talk::Trouble("no microphone".into())));
+        chat.end_talk();
+        assert_eq!(chat.input, "half a thought");
+    }
+
+    #[test]
+    #[ignore = "needs a signed-in Claude CLI, and makes a sound"]
+    fn live_talk_from_question_to_spoken_answer() {
+        let (mut chat, ctx) = chat();
+        let say = press(&mut chat, &ctx);
+        let question = "Please answer with just these two words, hello there";
+        say.send(Heard::Sure(question.into())).unwrap();
+        let (mut seen, mut spoke) = (vec![], false);
+        let start = Instant::now();
+        loop {
+            chat.poll(&ctx, start.elapsed().as_secs_f64());
+            spoke |= chat.speaker.busy();
+            let talk = chat.talk().unwrap();
+            if seen.last() != Some(&talk) {
+                seen.push(talk);
+            }
+            if matches!(seen.last(), Some(Talk::Answer(_, true) | Talk::Trouble(_))) {
+                break;
+            }
+            assert!(start.elapsed() < Duration::from_secs(50), "{seen:?}");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        println!("{:?} {seen:?}", start.elapsed());
+        assert!(seen.contains(&Talk::Listening(question.into())));
+        assert!(seen.contains(&Talk::Thinking(question.into())));
+        let Some(Talk::Answer(text, true)) = seen.last() else {
+            panic!("{seen:?}");
+        };
+        assert!(text.to_lowercase().contains("hello there") && spoke);
+    }
 
     #[test]
     fn spoken_words_follow_written_ones() {

@@ -51,6 +51,8 @@ pub struct Mood {
     pub thinking: bool,
     pub asking: bool,
     pub talking: bool,
+    /// The microphone is on.
+    pub listening: bool,
     /// 0 relaxed, 1 strained.
     pub worry: f32,
     /// Being carried by the cursor: `([vx, vy], pendulum_swing)`.

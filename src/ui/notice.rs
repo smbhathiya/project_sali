@@ -4,20 +4,20 @@
 
 use super::glass::Glass;
 use super::theme::{self, icon, strong};
-use super::{TAIL, below_or_above};
+use super::{TAIL, Tail, below_or_above};
 use crate::clock;
 use crate::format::bytes;
 use crate::lan::To;
 use crate::monitor::{Snapshot, percent};
 use crate::notes::Note;
 use eframe::egui::{
-    self, Align, CentralPanel, Context, Frame, Label, Layout, Margin, Rect, Ui, ViewportBuilder,
-    ViewportId, pos2, vec2,
+    self, Align, CentralPanel, Context, Frame, Label, Layout, Margin, Pos2, Rect, Ui,
+    ViewportBuilder, ViewportId, pos2, vec2,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
 
-const WIDTH: f32 = 364.0;
+pub const WIDTH: f32 = 364.0;
 /// How long news stays, in seconds.
 const STAY: f32 = 9.0;
 
@@ -128,51 +128,81 @@ impl Notices {
             }
             None => (pos2(screen.right() - WIDTH, screen.top()), None),
         };
-        let builder = ViewportBuilder::default()
-            .with_title("Sali notification")
-            .with_inner_size(size)
-            .with_position(at)
-            .with_decorations(false)
-            .with_transparent(true)
-            .with_has_shadow(false)
-            .with_resizable(false)
-            .with_taskbar(false)
-            .with_active(false)
-            .with_always_on_top();
-        ctx.show_viewport_immediate(ViewportId::from_hash_of("notice"), builder, |ui, _| {
-            glass.paint(ui, TAIL, tail.map(|t| t.ends(ui.max_rect())), 0.0);
-            let frame = Frame::new().inner_margin(Margin::symmetric(30, 27));
-            let used = CentralPanel::default().frame(frame).show(ui, |ui| {
-                let (pressed, dismissed) = match due.first() {
-                    Some(note) => (reminder(ui, note, now), false),
-                    None => self.news.front().map_or((None, false), |n| news(ui, n)),
-                };
-                if waiting > 0 {
-                    ui.label(theme::muted(format!("{waiting} more")));
-                }
-                out.pressed = pressed;
-                let end = ui.cursor().top() - ui.spacing().item_spacing.y;
-                (end - ui.max_rect().top(), dismissed)
-            });
-            let (height, dismissed) = used.inner;
-            let height = (height + 54.0).ceil();
-            if (height - self.height).abs() > 1.0 {
-                self.height = height;
-                out.reshaped = true;
+        let height = &mut self.height;
+        let shown = hang(ctx, glass, "notice", at, tail, height, |ui| {
+            let found = match due.first() {
+                Some(note) => (reminder(ui, note, now), false),
+                None => self.news.front().map_or((None, false), |n| news(ui, n)),
+            };
+            if waiting > 0 {
+                ui.label(theme::muted(format!("{waiting} more")));
             }
-            if due.is_empty() {
-                let (time, over) = ui.input(|i| (i.stable_dt.min(0.2), i.pointer.has_pointer()));
-                if !over {
-                    self.left -= time;
-                }
-                if dismissed || self.left <= 0.0 || out.pressed.is_some() {
-                    self.news.pop_front();
-                }
-            }
-            ui.ctx().request_repaint_after(Duration::from_millis(50));
+            found
         });
+        let (pressed, dismissed) = shown.inner;
+        out.pressed = pressed;
+        out.reshaped |= shown.reshaped;
+        if due.is_empty() {
+            self.left -= shown.alone;
+            if dismissed || self.left <= 0.0 || out.pressed.is_some() {
+                self.news.pop_front();
+            }
+        }
         out
     }
+}
+
+pub struct Shown<R> {
+    pub inner: R,
+    /// The window changed its size.
+    pub reshaped: bool,
+    /// Seconds since the last time, or 0 while the mouse pointer is on it.
+    pub alone: f32,
+}
+
+/// A small window of glass that is as high as what is in it.
+pub fn hang<R>(
+    ctx: &Context,
+    glass: &Glass,
+    id: &str,
+    at: Pos2,
+    tail: Option<Tail>,
+    height: &mut f32,
+    mut add: impl FnMut(&mut Ui) -> R,
+) -> Shown<R> {
+    let builder = ViewportBuilder::default()
+        .with_title("Sali notification")
+        .with_inner_size(vec2(WIDTH, *height))
+        .with_position(at)
+        .with_decorations(false)
+        .with_transparent(true)
+        .with_has_shadow(false)
+        .with_resizable(false)
+        .with_taskbar(false)
+        .with_active(false)
+        .with_always_on_top();
+    ctx.show_viewport_immediate(ViewportId::from_hash_of(id), builder, |ui, _| {
+        glass.paint(ui, TAIL, tail.map(|t| t.ends(ui.max_rect())), 0.0);
+        let frame = Frame::new().inner_margin(Margin::symmetric(30, 27));
+        let used = CentralPanel::default().frame(frame).show(ui, |ui| {
+            let inner = add(ui);
+            let end = ui.cursor().top() - ui.spacing().item_spacing.y;
+            (end - ui.max_rect().top(), inner)
+        });
+        let (needed, inner) = used.inner;
+        let needed = (needed + 54.0).ceil();
+        let reshaped = (needed - *height).abs() > 1.0;
+        if reshaped {
+            *height = needed;
+        }
+        let (time, over) = ui.input(|i| (i.stable_dt.min(0.2), i.pointer.has_pointer()));
+        ui.ctx().request_repaint_after(Duration::from_millis(50));
+        Shown {
+            inner,
+            reshaped,
+            alone: if over { 0.0 } else { time },
+        }
+    })
 }
 
 fn body(ui: &mut Ui, text: &str) {

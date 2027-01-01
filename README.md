@@ -88,6 +88,10 @@ Press the microphone in the Claude tab and speak. The words appear in the box, s
 them before you press **Send**. Sali reads the answer aloud when you asked by voice. To hear every
 answer, turn on **Read every answer aloud** in Settings.
 
+The pill has a microphone too. Press it and ask: when you pause, Sali sends the question herself.
+Her answer appears below the pill while she reads it aloud. Press the microphone again to send
+sooner, or to ask something else.
+
 This uses the speech recognition and voices that come with Windows. They work without the internet,
 and your voice isn't recorded. The microphone turns off when you press **Done** or **Send**, close
 the panel, or say nothing for 12 seconds. Recognition works in the languages Windows has it for,

@@ -58,6 +58,14 @@ impl Drop for Listening {
     }
 }
 
+/// Ears for tests, and what they will hear.
+#[cfg(test)]
+pub fn pretend() -> (Sender<Heard>, Listening) {
+    let (tx, heard) = channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    (tx, Listening { stop, heard })
+}
+
 /// Starts listening to the microphone.
 pub fn listen(wake: impl Fn() + Send + 'static) -> Listening {
     let (tx, heard) = channel();

@@ -2,9 +2,10 @@
 //! with viscoelastic surface tension, magnetic cursor bulge, click ripples and fluid aurora core.
 
 use super::acting::{Action, Mood};
+use super::theme::{self, icon};
 use crate::windows;
 use eframe::egui::{
-    Context, CursorIcon, PaintCallback, PointerButton, Pos2, Rect, Sense, Ui, Vec2,
+    Align2, Color32, Context, CursorIcon, PaintCallback, PointerButton, Pos2, Rect, Sense, Stroke, Ui, Vec2,
     ViewportCommand, pos2, vec2,
 };
 use eframe::egui_glow::CallbackFn;
@@ -14,6 +15,9 @@ use std::time::Duration;
 
 /// Transparent window canvas at top-center, giving the liquid pill room to stretch & ripple.
 pub const SIZE: Vec2 = vec2(280.0, 96.0);
+
+/// Radius of the microphone button.
+const MICROPHONE: f32 = 11.0;
 
 const VERTEX: &str = "#version 330
 out vec2 uv;
@@ -167,6 +171,13 @@ impl LiquidShader {
     }
 }
 
+/// What a click on the pill hit.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Hit {
+    Body,
+    Microphone,
+}
+
 pub struct Liquid {
     shader: Option<LiquidShader>,
     pill_half: [f32; 2],
@@ -251,6 +262,36 @@ impl Liquid {
         vec2(self.pill_half[0] * 2.0, self.pill_half[1] * 2.0)
     }
 
+    /// The microphone at the right end, for a window with its middle at `center`.
+    fn microphone(&self, center: Pos2) -> Pos2 {
+        center + Vec2::from(self.offset) + vec2(self.pill_half[0] - MICROPHONE - 4.0, 0.0)
+    }
+
+    fn hit(&self, center: Pos2, at: Option<Pos2>) -> Hit {
+        match at {
+            Some(at) if at.distance(self.microphone(center)) <= MICROPHONE + 3.0 => Hit::Microphone,
+            _ => Hit::Body,
+        }
+    }
+
+    fn paint_microphone(&self, ui: &Ui, listening: bool, pointed: bool, now: f64) {
+        let at = self.microphone(ui.max_rect().center());
+        let p = ui.painter();
+        let (fill, ink) = match (listening, pointed) {
+            (true, _) => (Color32::from_rgb(0xE5, 0x48, 0x4D), Color32::WHITE),
+            (_, true) => (Color32::from_rgb(0x3A, 0x44, 0x5A), Color32::WHITE),
+            _ => (Color32::from_rgb(0x1E, 0x24, 0x32), Color32::from_gray(225)),
+        };
+        if listening {
+            let beat = (now * 4.0).sin() as f32 * 0.5 + 0.5;
+            let ring = Stroke::new(1.5, fill.gamma_multiply(0.75 - beat * 0.5));
+            p.circle_stroke(at, MICROPHONE + 1.0 + beat * 2.5, ring);
+        }
+        p.circle_filled(at, MICROPHONE, fill);
+        let font = theme::icon_font(12.0);
+        p.text(at, Align2::CENTER_CENTER, icon::MIC, font, ink);
+    }
+
     pub fn is_dragging(&self) -> bool {
         self.dragging
     }
@@ -279,8 +320,9 @@ impl Liquid {
         pos2(screen.center().x - SIZE.x * 0.5, screen.top() + 2.0)
     }
 
-    /// Draws the interactive Liquid Pill; returns `(clicked, passthrough_toggled)`.
-    pub fn show(&mut self, ui: &mut Ui, mood: Mood, panel_open: bool) -> (bool, bool) {
+    /// Draws the interactive Liquid Pill; returns what was clicked, and whether the
+    /// passthrough changed.
+    pub fn show(&mut self, ui: &mut Ui, mood: Mood, panel_open: bool) -> (Option<Hit>, bool) {
         let rect = ui.max_rect();
         let response = ui.interact(rect, ui.scope_id().with("liquid_pill"), Sense::click_and_drag());
         let scale = ui.ctx().pixels_per_point();
@@ -416,8 +458,8 @@ impl Liquid {
         }
 
         // Spring-damped capsule morphing (expands fluidly on hover, chat, or open panel)
-        let active_state = hovered || panel_open || mood.talking || mood.thinking || mood.asking;
-        let goal_half = if mood.talking || mood.thinking {
+        let active_state = hovered || panel_open || mood.asking;
+        let goal_half = if mood.talking || mood.thinking || mood.listening {
             [92.0, 20.5]
         } else if active_state {
             [84.0, 19.5]
@@ -481,6 +523,11 @@ impl Liquid {
             ui.painter().add(shader.paint(rect, params));
         }
 
+        let center = rect.center();
+        let pointed = hovered && self.hit(center, response.hover_pos()) == Hit::Microphone;
+        self.paint_microphone(ui, mood.listening, pointed, now);
+
+        let hit = self.hit(center, response.interact_pointer_pos());
         let right_clicked = response.secondary_clicked();
         let clicked = response
             .on_hover_cursor(if self.dragging {
@@ -510,12 +557,34 @@ impl Liquid {
         let lively = self.dragging
             || hovered
             || mood.talking
+            || mood.listening
             || mood.thinking
             || mood.asking
             || springs_moving;
         ui.ctx()
             .request_repaint_after(Duration::from_millis(if lively { 16 } else { 100 }));
 
-        (clicked, passthrough_changed)
+        (clicked.then_some(hit), passthrough_changed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_microphone_is_only_at_the_right_end() {
+        let mut pill = Liquid::default();
+        let center = pos2(140.0, 48.0);
+        for half in [[62.0, 16.5], [92.0, 20.5]] {
+            pill.pill_half = half;
+            let end = center + vec2(half[0] - 14.0, 0.0);
+            assert_eq!(pill.hit(center, Some(end)), Hit::Microphone);
+            assert_eq!(pill.hit(center, Some(center)), Hit::Body);
+            let left = center - vec2(half[0] - 14.0, 0.0);
+            assert_eq!(pill.hit(center, Some(left)), Hit::Body);
+            assert!(half[0] - MICROPHONE - 4.0 + MICROPHONE < half[0]);
+        }
+        assert_eq!(pill.hit(center, None), Hit::Body);
     }
 }

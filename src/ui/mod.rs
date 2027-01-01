@@ -15,7 +15,8 @@ mod people;
 mod person;
 mod profile;
 mod update;
-pub mod theme;
+pub mod talk;
+mod theme;
 
 pub use acting::Action;
 
@@ -149,6 +150,7 @@ pub struct App {
     draft: notes::Draft,
     notices: notice::Notices,
     watch: notice::Watch,
+    talk: talk::Card,
     update: update::Update,
     /// Unread LAN messages that Sali has already pointed out.
     unread: usize,
@@ -306,6 +308,7 @@ impl App {
             draft: Default::default(),
             notices: Default::default(),
             watch: Default::default(),
+            talk: Default::default(),
             update: Default::default(),
             unread: 0,
             commands,
@@ -359,10 +362,7 @@ impl App {
         let minute = clock::now();
         let due = self.notes.as_ref().map_or(vec![], |n| n.due(minute));
         let area = screen(ctx, win.map_or(Pos2::ZERO, |w| w.center()));
-        let free = self.shown && !self.panel && self.mode == AvatarMode::Liquid;
-        let pill = win
-            .filter(|_| free)
-            .map(|w| Rect::from_center_size(w.center(), self.liquid.pill_size()));
+        let pill = self.free_pill(win).filter(|_| self.chat.talk().is_none());
         let out = self.notices.show(ctx, &self.glass, area, pill, &due, minute);
         if out.reshaped {
             self.clean_frames = self.clean_frames.max(4);
@@ -386,6 +386,38 @@ impl App {
                 }
             },
             _ => {}
+        }
+    }
+
+    /// The pill on the screen, if nothing hangs below it that belongs to the panel.
+    fn free_pill(&self, win: Option<Rect>) -> Option<Rect> {
+        let free = self.shown && !self.panel && self.mode == AvatarMode::Liquid;
+        let win = win.filter(|_| free)?;
+        Some(Rect::from_center_size(win.center(), self.liquid.pill_size()))
+    }
+
+    fn press_microphone(&mut self, ctx: &Context) {
+        if !self.chat.press_microphone(ctx) {
+            // The Claude tab says what is missing.
+            self.open(Tab::Claude);
+        }
+    }
+
+    /// Shows a talk through the pill below it.
+    fn show_talk(&mut self, ctx: &Context, win: Option<Rect>) {
+        let (Some(pill), Some(talk)) = (self.free_pill(win), self.chat.talk()) else {
+            return;
+        };
+        let area = screen(ctx, pill.center());
+        let (pressed, reshaped) = self.talk.show(ctx, &self.glass, area, pill, &talk);
+        if reshaped {
+            self.clean_frames = self.clean_frames.max(4);
+        }
+        match pressed {
+            Some(talk::Pressed::Close) => self.chat.dismiss_talk(),
+            Some(talk::Pressed::Microphone) => self.press_microphone(ctx),
+            Some(talk::Pressed::OpenChat) => self.open(Tab::Claude),
+            None => {}
         }
     }
 
@@ -422,7 +454,7 @@ impl App {
             let badge_pos = match self.mode {
                 AvatarMode::Liquid => {
                     let pill = self.liquid.pill_size();
-                    ui.max_rect().center() + vec2(pill.x * 0.5 - 4.0, -pill.y * 0.5 + 2.0)
+                    ui.max_rect().center() + vec2(4.0 - pill.x * 0.5, 2.0 - pill.y * 0.5)
                 }
                 AvatarMode::Girl => {
                     ui.max_rect().center_bottom() - vec2(-52.0, self.avatar.body().y - 8.0)
@@ -713,7 +745,7 @@ impl App {
                 let mut alerts = notes.alerts();
                 ui.checkbox(&mut alerts.aloud, "Read every answer aloud");
                 ui.label(theme::muted(
-                    "Sali always answers aloud when you ask by voice. Press the microphone in the Claude tab to speak.",
+                    "Sali always answers aloud when you ask by voice. Press the microphone on the pill or in the Claude tab to speak.",
                 ));
                 notes.set_alerts(alerts);
             });
@@ -763,11 +795,15 @@ impl eframe::App for App {
             self.run(ctx, command);
         }
         self.chat.aloud = self.alerts().aloud;
-        if !self.panel || self.tab != Tab::Claude {
-            // The microphone is only on while you can see that it is.
+        // The microphone is only on while you can see that it is.
+        let pill = self.shown && self.mode == AvatarMode::Liquid;
+        if self.panel || !pill {
+            self.chat.end_talk();
+        }
+        if (!self.panel || self.tab != Tab::Claude) && self.chat.talk().is_none() {
             self.chat.stop_listening();
         }
-        self.chat.poll(ctx.input(|i| i.time));
+        self.chat.poll(ctx, ctx.input(|i| i.time));
         match self.update.poll(ctx) {
             update::Happened::Nothing => {}
             update::Happened::Found(version) => self.notices.push(notice::News {
@@ -811,6 +847,7 @@ impl eframe::App for App {
             thinking: self.chat.thinking() && !talking,
             asking: self.tools.approvals.pending().is_some(),
             talking,
+            listening: self.chat.listening(),
             worry: self.worry(),
             ..Default::default()
         };
@@ -827,10 +864,17 @@ impl eframe::App for App {
         } else {
             let (clicked, pt_changed) = match self.mode {
                 AvatarMode::Liquid => self.liquid.show(ui, mood, self.panel),
-                AvatarMode::Girl => self.avatar.show(ui, mood),
+                AvatarMode::Girl => {
+                    let (clicked, changed) = self.avatar.show(ui, mood);
+                    (clicked.then_some(liquid::Hit::Body), changed)
+                }
             };
             style_dirty |= pt_changed;
-            if clicked {
+            if clicked == Some(liquid::Hit::Microphone) {
+                self.panel = false;
+                self.chat.end_talk_in_panel();
+                self.press_microphone(&ctx);
+            } else if clicked.is_some() {
                 self.panel = !self.panel;
                 if self.unread > 0 {
                     self.tab = Tab::People;
@@ -858,6 +902,7 @@ impl eframe::App for App {
             self.panel_new = true;
         }
         self.point_out_messages(ui, now);
+        self.show_talk(&ctx, win_rect);
         self.notify(&ctx, win_rect, now);
 
         if self.clean_frames > 0 {
