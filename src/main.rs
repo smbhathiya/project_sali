@@ -3,11 +3,15 @@
 mod bridge;
 mod claude;
 mod cleaner;
+mod clock;
 mod format;
 mod lan;
 mod monitor;
+mod notes;
+mod shell;
 mod tools;
 mod ui;
+mod vault;
 mod windows;
 
 fn main() -> eframe::Result {

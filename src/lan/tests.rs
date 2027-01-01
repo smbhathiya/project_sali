@@ -14,13 +14,18 @@ fn config() -> Config {
         port: 0,
         targets: Vec::new,
         every: Duration::from_secs(60),
+        downloads: PathBuf::new(),
     }
 }
 
 fn node(name: &str) -> Node {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("chats.dat");
-    let lan = Lan::open(file.clone(), config(), || {}).unwrap();
+    let config = Config {
+        downloads: folder.path().join("got"),
+        ..config()
+    };
+    let lan = Lan::open(file.clone(), config, || {}).unwrap();
     lan.start(name);
     assert!(lan.read(|s| s.on && s.problem.is_none()));
     Node {
@@ -136,6 +141,7 @@ fn an_unreached_message_can_be_sent_again_once() {
         id: a.last(to_b).id,
         everyone: false,
         text: "are you there".into(),
+        file: None,
     };
     a.lan
         .call(&a.session(), b.key(), b.at(), Some(message))
@@ -272,4 +278,273 @@ fn small_rules() {
     let key = Key([7; 32]);
     assert_eq!(Key::try_from(String::from(key)).unwrap(), key);
     assert!(Key::try_from("zz".to_string()).is_err());
+}
+
+impl Node {
+    /// A file of this person with `size` changing bytes.
+    fn file(&self, name: &str, size: usize) -> PathBuf {
+        let path = self._folder.path().join(name);
+        let bytes: Vec<u8> = (0..size).map(|i| (i * 31 + i / 251) as u8).collect();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+    fn shared(&self, to: To) -> Shared {
+        self.last(to).file.unwrap()
+    }
+    /// Waits for an offer from `from` and accepts it.
+    fn accepts(&self, to: To, from: &Node) {
+        until("the offer arrives", || {
+            self.lan
+                .state()
+                .chat_mut(to)
+                .is_some_and(|c| !c.messages.is_empty())
+        });
+        self.lan.accept(to, from.key(), &self.last(to).id);
+    }
+    fn finishes(&self, to: To) -> Shared {
+        until("the transfer ends", || {
+            !matches!(
+                self.shared(to).state,
+                Progressing::Getting | Progressing::Offered
+            )
+        });
+        self.shared(to)
+    }
+}
+
+#[test]
+fn a_file_goes_to_one_person_who_accepts_it() {
+    let (a, b) = (node("Amal"), node("Bimal"));
+    a.sees(&b);
+    let (to_a, to_b) = (To::Person(a.key()), To::Person(b.key()));
+    let file = a.file("trip photo.jpg", 3_500_001);
+    a.lan.send_files(to_b, std::slice::from_ref(&file)).unwrap();
+    until("the offer arrives", || b.texts(to_a).len() == 1);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(
+        !b._folder.path().join("got").exists(),
+        "nothing before Accept"
+    );
+    b.accepts(to_a, &a);
+    let got = b.finishes(to_a);
+    assert_eq!(got.state, Progressing::Saved);
+    let path = got.path.unwrap();
+    assert!(path.ends_with("got/trip photo.jpg"));
+    assert!(std::fs::read(&path).unwrap() == std::fs::read(&file).unwrap());
+    until("the sender knows", || a.shared(to_b).got == [b.key()]);
+    // Windows will warn before it runs a received program.
+    let mark = std::fs::read_to_string(format!("{}:Zone.Identifier", path.display()));
+    assert!(mark.unwrap().contains("ZoneId=3"));
+
+    // The same name again doesn't replace the first file. Empty files work too.
+    let empty = a.file("sub.txt", 0);
+    std::fs::rename(&empty, a._folder.path().join("trip photo.jpg")).unwrap();
+    a.lan.send_files(to_b, &[file]).unwrap();
+    until("the offer arrives", || b.texts(to_a).len() == 2);
+    b.accepts(to_a, &a);
+    let second = b.finishes(to_a).path.unwrap();
+    assert!(second.ends_with("got/trip photo (2).jpg"));
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), 3_500_001);
+}
+
+#[test]
+fn a_file_for_everyone_goes_to_many_at_once() {
+    let a = node("Amal");
+    let others: Vec<_> = (0..4).map(|i| node(&format!("Person {i}"))).collect();
+    others.iter().for_each(|o| a.sees(o));
+    let file = a.file("slides.pdf", 2_000_000);
+    a.lan
+        .send_files(To::Everyone, std::slice::from_ref(&file))
+        .unwrap();
+    let (last, rest) = others.split_last().unwrap();
+    rest.iter().for_each(|o| o.accepts(To::Everyone, &a));
+    until("the offer arrives", || last.texts(To::Everyone).len() == 1);
+    last.lan
+        .decline(To::Everyone, a.key(), &last.last(To::Everyone).id);
+    for o in rest {
+        let got = o.finishes(To::Everyone);
+        assert_eq!(got.state, Progressing::Saved);
+        assert!(std::fs::read(got.path.unwrap()).unwrap() == std::fs::read(&file).unwrap());
+    }
+    until("the sender knows", || {
+        let f = a.shared(To::Everyone);
+        f.got.len() == 3 && f.declined == [last.key()]
+    });
+}
+
+#[test]
+fn only_invited_people_can_fetch_and_only_while_shared() {
+    let (a, b, c) = (node("Amal"), node("Bimal"), node("Chamari"));
+    a.sees(&b);
+    a.sees(&c);
+    let (to_a, to_b) = (To::Person(a.key()), To::Person(b.key()));
+    a.lan
+        .send_files(to_b, &[a.file("private.txt", 1000)])
+        .unwrap();
+    until("the offer arrives", || b.texts(to_a).len() == 1);
+    let id = a.last(to_b).id;
+    let ask = |who: &Node, id: &str| {
+        let mut wire = who.lan.wire(&who.session(), false);
+        wire.fetch = Some(Fetch {
+            id: id.into(),
+            from: 0,
+        });
+        let talk = who.lan.talk(&who.session(), a.key(), a.at(), &wire);
+        talk.unwrap().1.ready.unwrap()
+    };
+    assert!(ask(&c, &id) == Ready::Gone, "a stranger to this file");
+    assert!(ask(&b, "private.txt") == Ready::Gone);
+    assert!(ask(&b, &id) == Ready::Now);
+
+    a.lan.stop_sharing(to_b, &id);
+    b.accepts(to_a, &a);
+    assert!(matches!(b.finishes(to_a).state, Progressing::Failed(_)));
+}
+
+#[test]
+fn a_broken_transfer_goes_on_and_a_changed_file_is_refused() {
+    let (a, b) = (node("Amal"), node("Bimal"));
+    a.sees(&b);
+    let (to_a, to_b) = (To::Person(a.key()), To::Person(b.key()));
+    let file = a.file("film.mp4", 3_000_000);
+    let bytes = std::fs::read(&file).unwrap();
+    a.lan.send_files(to_b, std::slice::from_ref(&file)).unwrap();
+    until("the offer arrives", || b.texts(to_a).len() == 1);
+    // As if it had stopped in the middle.
+    let part = b.lan.part(a.key(), &b.last(to_a).id);
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, &bytes[..1_234_567]).unwrap();
+    b.accepts(to_a, &a);
+    let got = b.finishes(to_a);
+    assert_eq!(got.state, Progressing::Saved);
+    assert!(std::fs::read(got.path.unwrap()).unwrap() == bytes);
+    assert!(!part.exists());
+
+    a.lan.send_files(to_b, std::slice::from_ref(&file)).unwrap();
+    until("the offer arrives", || b.texts(to_a).len() == 2);
+    std::thread::sleep(Duration::from_millis(20));
+    std::fs::write(&file, vec![7; 3_000_000]).unwrap();
+    b.accepts(to_a, &a);
+    assert!(matches!(b.finishes(to_a).state, Progressing::Failed(_)));
+}
+
+#[test]
+fn names_from_others_are_safe() {
+    let safe = files::safe_name;
+    assert_eq!(safe("../../Windows/evil.exe"), "evil.exe");
+    assert_eq!(safe("C:\\Users\\x\\a.txt"), "a.txt");
+    assert_eq!(safe("a.txt:hidden"), "a.txt_hidden");
+    assert_eq!(safe("photo\u{202E}gpj.exe"), "photogpj.exe");
+    assert_eq!(safe("con.txt"), "_con.txt");
+    assert_eq!(safe("COM1"), "_COM1");
+    assert_eq!(safe("compute.txt"), "compute.txt");
+    assert_eq!(safe(" .. "), "file");
+    assert_eq!(safe("end. . ."), "end");
+    assert_eq!(safe("ශ්‍රී ලංකා.pdf"), safe(&safe("ශ්‍රී ලංකා.pdf")));
+    let long = safe(&format!("{}.pdf", "x".repeat(500)));
+    assert!(long.len() == 150 && long.ends_with(".pdf"));
+}
+
+#[test]
+fn a_profile_reaches_everyone_online() {
+    let (a, b) = (node("Amal"), node("Bimal"));
+    a.sees(&b);
+    let photo = Photo::try_from(vec![9; (PHOTO * PHOTO * 3) as usize]).unwrap();
+    let look = Look {
+        color: Some(3),
+        symbol: None,
+        photo: Some(photo),
+    };
+    a.lan.set_profile("Amal Silva", look.clone());
+    until("the change arrives", || {
+        b.lan.read(|s| {
+            let p = s.person(a.key()).unwrap();
+            p.name == "Amal Silva" && p.look == look
+        })
+    });
+    // An ordinary message leaves it as it is.
+    a.lan.send(To::Person(b.key()), "hi").unwrap();
+    until("it arrives", || b.texts(To::Person(a.key())).len() == 1);
+    assert!(b.lan.read(|s| s.person(a.key()).unwrap().look == look));
+    assert_eq!(initials("amal de silva"), "AS");
+    assert_eq!(initials(" "), "?");
+    assert!(Photo::try_from("00".to_string()).is_err());
+}
+
+/// Run with `cargo test --release file_speed -- --ignored --nocapture`.
+#[test]
+#[ignore = "only measures"]
+fn file_speed() {
+    const SIZE: usize = 1 << 29;
+    let a = node("Amal");
+    let others: Vec<_> = (0..3).map(|i| node(&format!("P{i}"))).collect();
+    others.iter().for_each(|o| a.sees(o));
+    let file = a.file("big.bin", SIZE);
+    for to_all in [false, true] {
+        let to = match to_all {
+            true => To::Everyone,
+            false => To::Person(others[0].key()),
+        };
+        let back = if to_all { to } else { To::Person(a.key()) };
+        let who = if to_all { &others[..] } else { &others[..1] };
+        a.lan.send_files(to, std::slice::from_ref(&file)).unwrap();
+        who.iter().for_each(|o| {
+            until("the offer arrives", || !o.texts(back).is_empty());
+        });
+        let start = Instant::now();
+        who.iter().for_each(|o| o.accepts(back, &a));
+        who.iter().for_each(|o| {
+            while o.shared(back).state == Progressing::Getting {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(o.shared(back).state, Progressing::Saved);
+        });
+        let speed = (SIZE * who.len()) as f64 / start.elapsed().as_secs_f64() / 1e6;
+        println!("{} at once: {speed:.0} MB/s in total", who.len());
+    }
+}
+
+/// Where the time goes: the connection alone, and the disk alone.
+#[test]
+#[ignore = "only measures"]
+fn part_speed() {
+    use std::io::Write;
+    const SIZE: usize = 1 << 28;
+    const BLOCK: usize = 1 << 20;
+    let block: Vec<u8> = (0..BLOCK).map(|i| (i * 31 + i / 251) as u8).collect();
+    let speed = |what: &str, start: Instant| {
+        let speed = SIZE as f64 / start.elapsed().as_secs_f64() / 1e6;
+        println!("{what}: {speed:.0} MB/s");
+    };
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let at = listener.local_addr().unwrap();
+    let sent = block.clone();
+    let sender = std::thread::spawn(move || {
+        let stream = listener.accept().unwrap().0;
+        let secret = link::new_keys().unwrap().0;
+        let mut link = Link::open(stream, &secret, false).unwrap();
+        (0..SIZE / BLOCK).for_each(|_| link.send_all(&sent).unwrap());
+    });
+    let secret = link::new_keys().unwrap().0;
+    let mut link = Link::open(TcpStream::connect(at).unwrap(), &secret, true).unwrap();
+    let start = Instant::now();
+    let (mut got, mut part) = (0, vec![]);
+    while got < SIZE {
+        link.receive_into(&mut part).unwrap();
+        got += part.len();
+    }
+    speed("encrypted connection", start);
+    sender.join().unwrap();
+
+    let folder = tempfile::tempdir().unwrap();
+    for sync in [false, true] {
+        let path = folder.path().join("x.bin");
+        let mut file = std::fs::File::create(path).unwrap();
+        let start = Instant::now();
+        (0..SIZE / BLOCK).for_each(|_| file.write_all(&block).unwrap());
+        if sync {
+            file.sync_all().unwrap();
+        }
+        speed(if sync { "disk, flushed" } else { "disk" }, start);
+    }
 }

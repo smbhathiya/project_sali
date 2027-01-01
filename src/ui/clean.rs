@@ -1,10 +1,10 @@
 //! The Clean tab: interactive cache category cards and safe one-click cleanup.
 
-use super::theme::{self, muted, strong};
+use super::theme::{self, icon, muted, strong};
 use crate::cleaner::{self, CATEGORIES, Cleaner, Tally};
 use crate::format::bytes;
 use crate::tools::Tools;
-use eframe::egui::{Align, Checkbox, Context, Frame, Layout, Margin, ScrollArea, Spinner, Stroke, Ui};
+use eframe::egui::{Align, Checkbox, Context, Frame, Label, Layout, Margin, ScrollArea, Spinner, Stroke, Ui};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -24,6 +24,15 @@ pub struct Clean {
 
 fn scan(cleaner: &Cleaner) -> BTreeMap<&'static str, Tally> {
     CATEGORIES.iter().map(|c| (c.id, cleaner.scan(c))).collect()
+}
+
+fn picture(id: &str) -> char {
+    match id {
+        "temp" => icon::CLOCK,
+        "shaders" => icon::GAME,
+        "crashes" => icon::WARNING,
+        _ => icon::GLOBE,
+    }
 }
 
 impl Clean {
@@ -132,6 +141,9 @@ impl Clean {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
+                            let ink = if ok { col.accent } else { col.muted };
+                            let picture = theme::symbol(picture(cat.id), 17.0).color(ink);
+                            ui.add(Label::new(picture).selectable(false));
                             if ui
                                 .add_enabled(ok, Checkbox::new(&mut on, strong(cat.name)))
                                 .changed()
@@ -176,12 +188,12 @@ impl Clean {
         ui.horizontal_wrapped(|ui| {
             if self.confirm && ready {
                 ui.label(strong(format!("Delete {}?", bytes(total))));
-                if theme::filled(ui, "Delete", true).clicked() {
+                if theme::filled(ui, icon::DELETE, "Delete", true).clicked() {
                     self.confirm = false;
                     let chosen = std::mem::take(&mut self.chosen).into_iter().collect();
                     self.start(ui.ctx(), tools, chosen);
                 }
-                if theme::subtle_button(ui, "Cancel").clicked() {
+                if theme::subtle_button(ui, icon::CLOSE, "Cancel").clicked() {
                     self.confirm = false;
                 }
             } else {
@@ -190,10 +202,10 @@ impl Clean {
                 } else {
                     "Select caches to clean".into()
                 };
-                if theme::filled(ui, &label, ready).clicked() {
+                if theme::filled(ui, icon::BROOM, &label, ready).clicked() {
                     self.confirm = true;
                 }
-                if theme::subtle_button(ui, "Scan again").clicked() {
+                if theme::subtle_button(ui, icon::REFRESH, "Scan again").clicked() {
                     self.work.lock().unwrap().result = None;
                     self.start(ui.ctx(), tools, vec![]);
                 }

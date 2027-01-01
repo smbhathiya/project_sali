@@ -1,6 +1,6 @@
 //! The Monitor tab: live system health cards, smooth CPU sparkline and top memory apps.
 
-use super::theme::{self, bold, muted, strong};
+use super::theme::{self, bold, icon, muted};
 use crate::format::bytes;
 use crate::monitor::{HISTORY, Load, Snapshot, percent};
 use crate::windows;
@@ -45,7 +45,7 @@ impl Device {
 
         // Processor + smooth gradient sparkline card
         theme::card(ui, |ui| {
-            theme::meter(ui, "Processor", &format!("{:.0}% busy", s.cpu), s.cpu);
+            theme::meter(ui, icon::CHIP, "Processor", &format!("{:.0}% busy", s.cpu), s.cpu);
             ui.add_space(4.0);
             history(ui, &s.cpu_history);
         });
@@ -54,16 +54,16 @@ impl Device {
         // Memory, Disk & Network card
         theme::card(ui, |ui| {
             let used = format!("{} / {}", bytes(s.memory_used), bytes(s.memory_total));
-            theme::meter(ui, "Memory", &used, s.memory_percent());
+            theme::meter(ui, icon::MEMORY, "Memory", &used, s.memory_percent());
             for d in s.disks.iter().filter(|d| d.total > 0) {
                 ui.add_space(4.0);
                 let free = format!("{} free", bytes(d.total.saturating_sub(d.used)));
                 let name = format!("Disk {}", d.name);
-                theme::meter(ui, &name, &free, percent(d.used, d.total));
+                theme::meter(ui, icon::DISK, &name, &free, percent(d.used, d.total));
             }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                ui.label(strong("Network"));
+                theme::heading(ui, icon::NETWORK, "Network");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     theme::badge(ui, format!("↑ {}/s", bytes(s.upload)));
                     theme::badge(ui, format!("↓ {}/s", bytes(s.download)));
@@ -76,7 +76,7 @@ impl Device {
         let max_mem = s.apps.first().map_or(1, |a| a.memory.max(1)) as f32;
         theme::card(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label(strong("Top apps by memory"));
+                theme::heading(ui, icon::APP, "Top apps by memory");
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(muted("Hover size for CPU"));
                 });
@@ -132,9 +132,9 @@ impl Device {
         }
         let asked = self.confirm.as_deref() == Some(name);
         let clicked = if asked {
-            theme::filled(ui, "Sure?", true).clicked()
+            theme::filled(ui, icon::CHECK, "Sure?", true).clicked()
         } else {
-            theme::subtle_button(ui, "Close")
+            theme::subtle_button(ui, icon::CLOSE, "Close")
                 .on_hover_text("Politely asks the app to close so you can save work")
                 .clicked()
         };

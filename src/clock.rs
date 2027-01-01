@@ -1,0 +1,112 @@
+//! Local dates and times. A moment is the number of minutes since 1970 on the clock on the
+//! wall, so "every day at 9:00" stays at 9:00 when summer time starts.
+
+use windows_sys::Win32::Foundation::SYSTEMTIME;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+
+pub const HOUR: i64 = 60;
+pub const DAY: i64 = 24 * HOUR;
+
+fn local() -> SYSTEMTIME {
+    // SAFETY: the struct is plain numbers, and Windows fills in the one we own.
+    unsafe {
+        let mut t: SYSTEMTIME = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        t
+    }
+}
+
+pub fn now() -> i64 {
+    let t = local();
+    let day = day_number(t.wYear.into(), t.wMonth.into(), t.wDay.into());
+    day * DAY + i64::from(t.wHour) * HOUR + i64::from(t.wMinute)
+}
+
+/// The local date and time, such as "2027-01-31 09:05".
+pub fn local_time() -> String {
+    let t = local();
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute
+    )
+}
+
+/// Days since 1970-01-01. Years are counted from March, which puts the leap day last.
+fn day_number(year: i64, month: i64, day: i64) -> i64 {
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let y = year.rem_euclid(400);
+    let days = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    era * 146_097 + y * 365 + y / 4 - y / 100 + days - 719_468
+}
+
+/// Year, month and day of a day number.
+fn date(day: i64) -> (i64, usize, i64) {
+    let day = day + 719_468;
+    let era = day.div_euclid(146_097);
+    let d = day.rem_euclid(146_097);
+    let y = (d - d / 1460 + d / 36_524 - d / 146_096) / 365;
+    let d = d - (365 * y + y / 4 - y / 100);
+    let m = (5 * d + 2) / 153;
+    let month = if m < 10 { m + 3 } else { m - 9 };
+    let year = era * 400 + y + i64::from(month <= 2);
+    (year, month as usize, d - (153 * m + 2) / 5 + 1)
+}
+
+/// "Today", "Tomorrow", "Yesterday" or "Fri 8 Jan", with the year when it isn't this one.
+pub fn day_label(day: i64, today: i64) -> String {
+    const WEEK: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    match day - today {
+        0 => "Today".into(),
+        1 => "Tomorrow".into(),
+        -1 => "Yesterday".into(),
+        _ => {
+            let (year, month, d) = date(day);
+            let week = WEEK[day.rem_euclid(7) as usize];
+            let text = format!("{week} {d} {}", MONTHS[month - 1]);
+            if year == date(today).0 {
+                text
+            } else {
+                format!("{text} {year}")
+            }
+        }
+    }
+}
+
+pub fn label(at: i64, now: i64) -> String {
+    let time = at.rem_euclid(DAY);
+    let day = day_label(at.div_euclid(DAY), now.div_euclid(DAY));
+    format!("{day} {:02}:{:02}", time / HOUR, time % HOUR)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates_are_right() {
+        assert_eq!(day_number(1970, 1, 1), 0);
+        assert_eq!(day_number(2000, 3, 1), 11_017);
+        for day in -200_000..200_000 {
+            let (y, m, d) = date(day);
+            assert_eq!(day_number(y, m as i64, d), day);
+        }
+        assert_eq!(date(day_number(2028, 2, 29)), (2028, 2, 29));
+    }
+
+    #[test]
+    fn labels_read_well() {
+        let now = day_number(2027, 1, 1) * DAY + 18 * HOUR;
+        assert_eq!(label(now + 5, now), "Today 18:05");
+        assert_eq!(label(now + 6 * HOUR, now), "Tomorrow 00:00");
+        assert_eq!(label(now - 19 * HOUR, now), "Yesterday 23:00");
+        assert_eq!(label(now + 7 * DAY, now), "Fri 8 Jan 18:00");
+        assert_eq!(label(now + 365 * DAY, now), "Sat 1 Jan 2028 18:00");
+        // Twice, in case the minute changes in between.
+        let same = || local_time().ends_with(&label(super::now(), super::now())[6..]);
+        assert!(same() || same());
+    }
+}

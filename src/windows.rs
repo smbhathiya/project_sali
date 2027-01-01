@@ -3,25 +3,34 @@
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, POINT,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
-    DWMNCRP_DISABLED, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_NCRENDERING_POLICY,
-    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    DwmSetWindowAttribute,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     CreateRectRgn, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
     SetWindowRgn,
 };
+use windows_sys::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+    CreateMutexW, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows_sys::Win32::UI::Shell::{
+    DefSubclassProc, QUNS_BUSY, QUNS_NOT_PRESENT, QUNS_PRESENTATION_MODE,
+    QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState, SetWindowSubclass,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, EnumWindows, GW_OWNER, GetCursorPos, GetSystemMetrics, GetWindow,
-    GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
-    PostMessageW, SM_SWAPBUTTON, WM_CLOSE,
+    EnumThreadWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetCursorPos,
+    GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowThreadProcessId, IsWindow, IsWindowVisible, MB_ICONASTERISK, PostMessageW,
+    SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WM_CLOSE, WM_NCACTIVATE, WM_NCPAINT,
+    WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
+    WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_THICKFRAME, WindowFromPoint,
 };
 
 /// Parts of Windows itself, and Sali. Closing these would break the desktop.
@@ -139,6 +148,26 @@ pub fn cursor() -> Option<(i32, i32)> {
     (unsafe { GetCursorPos(&mut at) } != 0).then_some((at.x, at.y))
 }
 
+/// Whether the main mouse button was pressed since the last time anybody asked.
+pub fn primary_mouse_pressed() -> bool {
+    // SAFETY: both calls only read the state of the mouse.
+    unsafe {
+        let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+        let button = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+        GetAsyncKeyState(button as i32) as u16 & 1 != 0
+    }
+}
+
+/// Whether one of Sali's own windows is at this place.
+pub fn is_ours(x: i32, y: i32) -> bool {
+    let mut process = 0;
+    // SAFETY: only asks which window is there and who owns it. A missing window gives 0.
+    unsafe {
+        GetWindowThreadProcessId(WindowFromPoint(POINT { x, y }), &mut process);
+        process == GetCurrentProcessId()
+    }
+}
+
 /// True while the primary mouse button is physically held down anywhere on the desktop.
 pub fn primary_mouse_down() -> bool {
     // SAFETY: Both Win32 queries read global input state without side effects.
@@ -152,15 +181,84 @@ pub fn primary_mouse_down() -> bool {
     }
 }
 
-/// Windows draws a thin frame and shadow around every window, even see-through ones.
-/// Turn that off for ours.
+const FRAME: u32 = WS_CAPTION | WS_THICKFRAME | WS_BORDER | WS_DLGFRAME;
+const EDGES: u32 = WS_EX_DLGMODALFRAME | WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE;
+
+/// Sits in front of a window's own message handling and keeps Windows from framing it. The
+/// window library puts the frame styles back whenever it changes a window, for example when
+/// clicks start to pass through, so removing them once is not enough.
+unsafe extern "system" fn frameless(
+    window: HWND,
+    message: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    // Undocumented messages that draw an old-style title bar and frame.
+    const DRAW_CAPTION: u32 = 0xAE;
+    const DRAW_FRAME: u32 = 0xAF;
+    // SAFETY: for WM_STYLECHANGING, Windows passes a STYLESTRUCT that we may change. Everything
+    // else goes on to the window's own handler.
+    unsafe {
+        match message {
+            WM_STYLECHANGING => {
+                let result = DefSubclassProc(window, message, w, l);
+                let unwanted = if w as i32 == GWL_STYLE { FRAME } else { EDGES };
+                (*(l as *mut STYLESTRUCT)).styleNew &= !unwanted;
+                result
+            }
+            WM_NCPAINT | DRAW_CAPTION | DRAW_FRAME => 0,
+            // -1 means: note the change of focus, but don't redraw the frame.
+            WM_NCACTIVATE => DefSubclassProc(window, message, w, -1),
+            _ => DefSubclassProc(window, message, w, l),
+        }
+    }
+}
+
+/// False while the screen is locked, or something fills it such as a game or a presentation.
+pub fn can_interrupt() -> bool {
+    let mut state = 0;
+    // SAFETY: `state` is a valid place for the result.
+    let failed = unsafe { SHQueryUserNotificationState(&mut state) } != 0;
+    let busy = [
+        QUNS_NOT_PRESENT,
+        QUNS_BUSY,
+        QUNS_RUNNING_D3D_FULL_SCREEN,
+        QUNS_PRESENTATION_MODE,
+    ];
+    failed || !busy.contains(&state)
+}
+
+/// The sound Windows uses for information.
+pub fn chime() {
+    // SAFETY: plays a sound in the background; nothing is passed but a number.
+    unsafe { MessageBeep(MB_ICONASTERISK) };
+}
+
+/// Windows draws a thin frame and shadow around every window, even see-through ones. Turn that
+/// off for Sali's windows, and keep it off.
 pub fn remove_outlines() {
     unsafe extern "system" fn plain(window: HWND, _: LPARAM) -> i32 {
-        let (none, square, no_frame) = (DWMWA_COLOR_NONE, DWMWCP_DONOTROUND, DWMNCRP_DISABLED);
-        // SAFETY: all values are 4 bytes, as these attributes require. Windows 10 ignores them.
+        let (none, square) = (DWMWA_COLOR_NONE, DWMWCP_DONOTROUND);
+        // SAFETY: only touches windows of the calling thread, which owns them.
         unsafe {
+            // Hidden helper windows of the libraries have no title. Leave them alone.
+            if GetWindowTextLengthW(window) == 0 {
+                return 1;
+            }
+            SetWindowSubclass(window, Some(frameless), 1, 0);
+            let style = GetWindowLongPtrW(window, GWL_STYLE);
+            let edges = GetWindowLongPtrW(window, GWL_EXSTYLE);
+            if style & FRAME as isize != 0 || edges & EDGES as isize != 0 {
+                SetWindowLongPtrW(window, GWL_STYLE, style & !(FRAME as isize));
+                SetWindowLongPtrW(window, GWL_EXSTYLE, edges & !(EDGES as isize));
+                let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+                let flags = keep | SWP_FRAMECHANGED;
+                SetWindowPos(window, std::ptr::null_mut(), 0, 0, 0, 0, flags);
+            }
+            // Windows 10 doesn't know these two and ignores them.
             for (name, value) in [
-                (DWMWA_NCRENDERING_POLICY, &raw const no_frame as *const _),
                 (DWMWA_BORDER_COLOR, &raw const none as *const _),
                 (
                     DWMWA_WINDOW_CORNER_PREFERENCE,
@@ -169,17 +267,19 @@ pub fn remove_outlines() {
             ] {
                 DwmSetWindowAttribute(window, name as u32, value, 4);
             }
-            // The window library also keeps one line of frame at the top: cut it off.
-            // Windows owns the region after this call.
+            // Cut off the outermost pixels, where a line could still show. Windows owns the
+            // region after this call.
             let mut r = std::mem::zeroed();
             if GetWindowRect(window, &mut r) != 0 {
-                let region = CreateRectRgn(0, 1, r.right - r.left, r.bottom - r.top);
-                SetWindowRgn(window, region, 1);
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                if w > 4 && h > 4 {
+                    SetWindowRgn(window, CreateRectRgn(1, 1, w - 1, h - 1), 1);
+                }
             }
         }
         1
     }
-    // SAFETY: only walks the windows of this thread, synchronously.
+    // SAFETY: walks only the windows of this thread, synchronously.
     unsafe { EnumThreadWindows(GetCurrentThreadId(), Some(plain), 0) };
 }
 
@@ -202,6 +302,46 @@ mod tests {
         assert!(!closable_apps().contains("explorer.exe"));
         assert!(close_app("explorer.exe").is_err());
         assert!(close_app("no-such-app.exe").is_err());
+    }
+
+    /// The window library sets these styles again on its own; they must not stick.
+    #[test]
+    fn a_frame_cannot_come_back() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, WS_OVERLAPPEDWINDOW,
+        };
+        let text = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (class, title) = (text("STATIC"), text("Sali test"));
+        let none = std::ptr::null_mut();
+        // SAFETY: a hidden window of this thread, destroyed at the end.
+        unsafe {
+            let window = CreateWindowExW(
+                WS_EX_WINDOWEDGE,
+                class.as_ptr(),
+                title.as_ptr(),
+                WS_OVERLAPPEDWINDOW,
+                0,
+                0,
+                200,
+                100,
+                none,
+                none,
+                none,
+                std::ptr::null(),
+            );
+            assert!(!window.is_null());
+            let framed = || {
+                GetWindowLongPtrW(window, GWL_STYLE) & FRAME as isize != 0
+                    || GetWindowLongPtrW(window, GWL_EXSTYLE) & EDGES as isize != 0
+            };
+            assert!(framed());
+            remove_outlines();
+            assert!(!framed());
+            SetWindowLongPtrW(window, GWL_STYLE, WS_OVERLAPPEDWINDOW as isize);
+            SetWindowLongPtrW(window, GWL_EXSTYLE, WS_EX_CLIENTEDGE as isize);
+            assert!(!framed());
+            DestroyWindow(window);
+        }
     }
 
     #[test]

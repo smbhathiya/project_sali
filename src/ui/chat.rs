@@ -1,11 +1,11 @@
 //! The Claude tab: connection cards, prompt chips and modern message bubbles.
 
-use super::theme::{self, muted, strong};
+use super::theme::{self, icon, muted, strong};
 use crate::bridge::Bridge;
 use crate::claude::{self, Connection, Event, Running};
 use crate::tools::Approvals;
 use eframe::egui::{
-    Align, Button, Context, Frame, Key, Label, Layout, Margin, OpenUrl, RichText, ScrollArea,
+    Align, Atom, Button, Context, Frame, Key, Label, Layout, Margin, OpenUrl, RichText, ScrollArea,
     Spinner, Stroke, TextEdit, Ui, vec2,
 };
 use std::path::PathBuf;
@@ -147,10 +147,10 @@ impl Chat {
                     ui.label("Monitor and Clean work right away. Install the official CLI whenever you'd like to chat.");
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if theme::filled(ui, "How to install", true).clicked() {
+                        if theme::filled(ui, icon::GLOBE, "How to install", true).clicked() {
                             ui.ctx().open_url(OpenUrl::new_tab(claude::SETUP_PAGE));
                         }
-                        if theme::subtle_button(ui, "Check again").clicked() {
+                        if theme::subtle_button(ui, icon::REFRESH, "Check again").clicked() {
                             self.check(ui.ctx(), false);
                         }
                     });
@@ -162,10 +162,10 @@ impl Chat {
                     ui.label("Claude opens its own sign-in window. Sali never sees your password or token.");
                     ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if theme::filled(ui, "Sign in", true).clicked() {
+                        if theme::filled(ui, icon::PERSON, "Sign in", true).clicked() {
                             self.check(ui.ctx(), true);
                         }
-                        if theme::subtle_button(ui, "Check again").clicked() {
+                        if theme::subtle_button(ui, icon::REFRESH, "Check again").clicked() {
                             self.check(ui.ctx(), false);
                         }
                     });
@@ -191,7 +191,7 @@ impl Chat {
                     match from {
                         _ if text.is_empty() => {}
                         From::Note => {
-                            theme::badge(ui, format!("✦ {text}"));
+                            theme::icon_line(ui, icon::CHECK, c.good, muted(text.as_str()));
                             ui.add_space(4.0);
                         }
                         From::Problem => {
@@ -233,14 +233,14 @@ impl Chat {
                 let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 ui.horizontal(|ui| {
                     if !self.messages.is_empty() && !self.thinking() {
-                        if theme::subtle_button(ui, "New chat").clicked() {
+                        if theme::subtle_button(ui, icon::ADD, "New chat").clicked() {
                             self.messages.clear();
                             self.session = None;
                         }
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.thinking() {
-                            if theme::subtle_button(ui, "Stop").clicked() {
+                            if theme::subtle_button(ui, icon::STOP, "Stop").clicked() {
                                 self.stopped = true;
                                 self.approvals.close();
                                 if let Some((running, _)) = &self.running {
@@ -249,7 +249,8 @@ impl Chat {
                             }
                         } else {
                             let text = self.input.trim().to_string();
-                            let clicked = theme::filled(ui, "Send", !text.is_empty()).clicked();
+                            let clicked =
+                                theme::filled(ui, icon::SEND, "Send", !text.is_empty()).clicked();
                             if (clicked || enter) && !text.is_empty() {
                                 self.input.clear();
                                 self.send(ui.ctx(), text);
@@ -268,13 +269,14 @@ impl Chat {
             "I can inspect your PC's load, running apps and cache folders, and I always ask before closing or deleting anything.",
         ));
         ui.add_space(8.0);
-        for idea in [
-            "Why is my PC slow?",
-            "What can I safely clean?",
-            "Which apps use the most memory?",
-            "Do a little dance for me!",
+        for (picture, idea) in [
+            (icon::MONITOR, "Why is my PC slow?"),
+            (icon::BROOM, "What can I safely clean?"),
+            (icon::MEMORY, "Which apps use the most memory?"),
+            (icon::MUSIC, "Do a little dance for me!"),
         ] {
-            let btn = Button::new(RichText::new(format!("→  {idea}")).color(c.ink))
+            let picture = theme::symbol(picture, 15.0).color(c.accent);
+            let btn = Button::new((picture, RichText::new(idea).color(c.ink), Atom::grow()))
                 .fill(c.card)
                 .stroke(Stroke::new(1.0, c.line))
                 .corner_radius(10)
@@ -308,7 +310,11 @@ pub(super) fn message_bubble(ui: &mut Ui, mine: bool, text: &str) {
             .inner_margin(Margin::symmetric(12, 9))
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width() - 24.0);
-                ui.add(Label::new(RichText::new(text).color(c.ink)).wrap().selectable(true));
+                ui.add(
+                    Label::new(RichText::new(text).color(c.ink))
+                        .wrap()
+                        .selectable(true),
+                );
             });
         ui.add_space(6.0);
         return;

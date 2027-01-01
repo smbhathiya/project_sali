@@ -1,21 +1,32 @@
-//! The People tab: encrypted chat with others on the same network.
+//! The People tab: encrypted chat and files between people on the same network.
 
 use super::chat::message_bubble;
-use super::theme::{self, card, muted, strong};
+use super::files::{self, Act};
+use super::profile::{self, Editor};
+use super::theme::{self, card, icon, muted, strong};
 use crate::lan::{
-    self, Chat, Config, Key, LONGEST_NAME, LONGEST_TEXT, Lan, Message, Person, State, To,
+    self, Chat, Config, Key, LONGEST_TEXT, Lan, MOST_FILES, Message, Person, State, To,
 };
+use crate::shell;
 use eframe::egui::{
     self, Align, Button, Context, Frame, Label, Layout, Margin, RichText, ScrollArea, Sense,
     Stroke, TextEdit, Ui, pos2, vec2,
 };
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 pub struct People {
     /// The reason when the saved chats can't be opened. They are left as they are.
     lan: Result<Lan, String>,
     open: Option<To>,
-    name: String,
+    profile: Editor,
     input: String,
+    /// Chosen, but not sent yet.
+    files: Vec<PathBuf>,
+    /// Files that come from Windows' chooser.
+    picked: Arc<Mutex<Vec<PathBuf>>>,
+    /// Who gets the files, when several people do.
+    ticked: Vec<Key>,
     safety: bool,
     problem: Option<String>,
 }
@@ -29,6 +40,8 @@ enum Pressed {
     Blocked(Key, bool),
     Retry(To, String),
     TurnOff,
+    Pick,
+    File(To, Act),
 }
 
 impl People {
@@ -37,16 +50,107 @@ impl People {
         let lan = lan::saved_chats()
             .and_then(|file| Lan::open(file, Config::default(), move || ctx.request_repaint()))
             .map_err(|e| format!("{e:#}"));
-        let saved = lan.as_ref().map(|l| l.read(|s| s.name.clone()));
-        let name = saved.ok().filter(|n| !n.is_empty());
+        let saved = lan.as_ref().map_or_else(
+            |_| Default::default(),
+            |l| l.read(|s| (s.name.clone(), s.look.clone())),
+        );
+        let (mut name, look) = saved;
+        if name.is_empty() {
+            name = std::env::var("USERNAME").unwrap_or_default();
+        }
         Self {
             lan,
             open: None,
-            name: name.unwrap_or_else(|| std::env::var("USERNAME").unwrap_or_default()),
+            profile: Editor::new(name, look),
             input: String::new(),
+            files: vec![],
+            picked: Default::default(),
+            ticked: vec![],
             safety: false,
             problem: None,
         }
+    }
+
+    /// Nobody has introduced themselves on this PC yet.
+    pub fn is_new(&self) -> bool {
+        let lan = self.lan.as_ref();
+        lan.is_ok_and(|l| l.read(|s| s.name.is_empty()))
+    }
+
+    /// The first page anybody sees.
+    pub fn welcome(&mut self, ui: &mut Ui) {
+        let Ok(lan) = self.lan.clone() else { return };
+        theme::says(ui, "Hello, I'm Sali. What's your name?");
+        ScrollArea::vertical().id_salt("welcome").show(ui, |ui| {
+            card(ui, |ui| {
+                let key = lan.read(|s| s.public);
+                self.profile.show(ui, key);
+            });
+            ui.add_space(4.0);
+            card(ui, |ui| {
+                ui.checkbox(
+                    &mut self.profile.share,
+                    "Chat and share files on this network",
+                );
+                ui.label(muted(
+                    "People on this network who use Sali will see your name and icon. Everything you send is encrypted. You can change this later under People.",
+                ));
+            });
+            ui.add_space(6.0);
+            if theme::filled(ui, icon::NEXT, "Start", self.profile.ready()).clicked() {
+                lan.set_profile(&self.profile.name, self.profile.look.clone());
+                if self.profile.share {
+                    lan.start(&self.profile.name);
+                }
+            }
+        });
+    }
+
+    /// Your name and icon, for the Settings page.
+    pub fn settings(&mut self, ui: &mut Ui) {
+        let Ok(lan) = self.lan.clone() else { return };
+        card(ui, |ui| {
+            theme::heading(ui, icon::PERSON, "You");
+            let (key, name) = lan.read(|s| (s.public, s.name.clone()));
+            if self.profile.show(ui, key) {
+                lan.set_profile(&name, self.profile.look.clone());
+            }
+            let new = self.profile.name.trim() != name;
+            if new && theme::filled(ui, icon::CHECK, "Save name", self.profile.ready()).clicked() {
+                lan.set_profile(&self.profile.name, self.profile.look.clone());
+                self.profile.name = lan.read(|s| s.name.clone());
+            }
+        });
+        ui.add_space(4.0);
+    }
+
+    /// Goes straight to a chat.
+    pub fn go_to(&mut self, to: To) {
+        self.open = Some(to);
+        self.safety = false;
+        self.problem = None;
+        self.input.clear();
+        self.files.clear();
+    }
+
+    /// The newest message nobody has read: its chat, who wrote it, and the text.
+    pub fn newest_unread(&self) -> Option<(To, String, String)> {
+        self.lan.as_ref().ok()?.read(|s| {
+            let people = s.people.iter().filter(|p| !p.blocked);
+            let chats = people.map(|p| (To::Person(p.key), &p.chat));
+            let (to, m) = chats
+                .chain([(To::Everyone, &s.everyone)])
+                .filter(|(_, chat)| chat.unread > 0)
+                .filter_map(|(to, chat)| Some((to, chat.messages.back()?)))
+                .max_by(|(_, a), (_, b)| a.when.cmp(&b.when))?;
+            let writer = m.from.and_then(|key| s.person(key));
+            let name = writer.map_or(m.name.clone(), |p| shown_name(s, p));
+            let title = match to {
+                To::Everyone => format!("{name} to everyone"),
+                To::Person(_) => name,
+            };
+            Some((to, title, preview(m)))
+        })
     }
 
     pub fn unread(&self) -> usize {
@@ -69,8 +173,10 @@ impl People {
             self.turn_on(ui, &lan);
             return;
         }
+        self.collect(ui);
         let mut pressed = None;
         match self.open {
+            None if !self.files.is_empty() => self.send_to_several(ui, &lan),
             None => lan.read(|s| list(ui, s, &mut pressed)),
             Some(to) => {
                 lan.mark_read(to);
@@ -79,12 +185,7 @@ impl People {
         }
         match pressed {
             None => {}
-            Some(Pressed::Open(to)) => {
-                self.open = Some(to);
-                self.safety = false;
-                self.problem = None;
-                self.input.clear();
-            }
+            Some(Pressed::Open(to)) => self.go_to(to),
             Some(Pressed::Back) if self.safety => self.safety = false,
             Some(Pressed::Back) => self.open = None,
             Some(Pressed::Safety) => self.safety = true,
@@ -92,33 +193,175 @@ impl People {
             Some(Pressed::Blocked(key, on)) => lan.set_blocked(key, on),
             Some(Pressed::Retry(to, id)) => lan.retry(to, &id),
             Some(Pressed::TurnOff) => lan.stop(),
+            Some(Pressed::Pick) => {
+                let (picked, ctx) = (self.picked.clone(), ui.ctx().clone());
+                shell::pick(false, move |files| {
+                    picked.lock().unwrap().extend(files);
+                    ctx.request_repaint();
+                });
+            }
+            Some(Pressed::File(to, act)) => match act {
+                Act::Accept(from, id) => lan.accept(to, from, &id),
+                Act::Decline(from, id) => lan.decline(to, from, &id),
+                Act::Stop(from, id) => lan.stop_file(&id, from),
+                Act::StopSharing(id) => lan.stop_sharing(to, &id),
+                Act::Show(path) => shell::show_in_folder(&path),
+            },
+        }
+        let over = ui.input(|i| !i.raw.hovered_files.is_empty());
+        if over {
+            let c = theme::colors(ui);
+            let (rect, p) = (ui.max_rect(), ui.painter());
+            p.rect_filled(rect, 18, c.paper);
+            let line = Stroke::new(2.0, c.accent);
+            p.rect_stroke(rect, 18, line, egui::StrokeKind::Inside);
+            let (middle, center) = (rect.center(), egui::Align2::CENTER_CENTER);
+            let font = theme::icon_font(34.0);
+            p.text(
+                middle - vec2(0.0, 24.0),
+                center,
+                icon::UPLOAD,
+                font,
+                c.accent,
+            );
+            let font = egui::FontId::new(16.0, theme::bold());
+            p.text(
+                middle + vec2(0.0, 16.0),
+                center,
+                "Drop files to send them",
+                font,
+                c.ink,
+            );
         }
     }
 
+    /// Takes in files from the chooser, and files dropped on the panel.
+    fn collect(&mut self, ui: &Ui) {
+        let mut new = std::mem::take(&mut *self.picked.lock().unwrap());
+        ui.input(|i| {
+            let dropped = i.raw.dropped_files.iter();
+            new.extend(dropped.map(|f| f.path().to_path_buf()));
+        });
+        for file in new {
+            if self.files.len() == MOST_FILES {
+                self.problem = Some(format!("You can send {MOST_FILES} files at once."));
+            } else if !self.files.contains(&file) {
+                self.files.push(file);
+            }
+        }
+    }
+
+    fn chosen(&mut self, ui: &mut Ui) {
+        let list = ScrollArea::vertical().id_salt("files").max_height(118.0);
+        let out = list.show(ui, |ui| files::chosen(ui, &self.files)).inner;
+        if let Some(i) = out {
+            self.files.remove(i);
+            self.problem = None;
+        }
+    }
+
+    fn send_to_several(&mut self, ui: &mut Ui, lan: &Lan) {
+        theme::says(ui, "Who should get this?");
+        card(ui, |ui| self.chosen(ui));
+        ui.add_space(4.0);
+        let list = ScrollArea::vertical().id_salt("who").auto_shrink(false);
+        list.max_height((ui.available_height() - 64.0).max(80.0))
+            .show(ui, |ui| {
+                lan.read(|s| {
+                    let online = s.people.iter().filter(|p| p.online() && !p.blocked);
+                    let online: Vec<_> = online.collect();
+                    self.ticked.retain(|k| online.iter().any(|p| p.key == *k));
+                    if online.is_empty() {
+                        ui.label(theme::quiet("Nobody else is online."));
+                    }
+                    if online.len() > 1 {
+                        let mut all = self.ticked.len() == online.len();
+                        if ui.checkbox(&mut all, strong("Everyone online")).changed() {
+                            self.ticked.clear();
+                            if all {
+                                self.ticked.extend(online.iter().map(|p| p.key));
+                            }
+                        }
+                    }
+                    for p in online {
+                        ui.horizontal(|ui| {
+                            let mut on = self.ticked.contains(&p.key);
+                            let (rect, _) =
+                                ui.allocate_exact_size(vec2(30.0, 30.0), Sense::empty());
+                            profile::face(ui, rect.center(), 14.0, &p.name, p.key, &p.look);
+                            if ui.checkbox(&mut on, shown_name(s, p)).changed() {
+                                self.ticked.retain(|k| *k != p.key);
+                                if on {
+                                    self.ticked.push(p.key);
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+        if let Some(problem) = &self.problem {
+            ui.label(strong(problem));
+        }
+        ui.horizontal(|ui| {
+            let text = match self.ticked.len() {
+                0 => "Choose people".to_string(),
+                1 => "Send to 1 person".into(),
+                n => format!("Send to {n} people"),
+            };
+            if theme::filled(ui, icon::SEND, &text, !self.ticked.is_empty()).clicked() {
+                let mut sent = Ok(());
+                self.ticked.retain(|key| {
+                    if sent.is_ok() {
+                        sent = lan.send_files(To::Person(*key), &self.files);
+                    }
+                    sent.is_err()
+                });
+                self.problem = sent.err().map(|e| e.to_string());
+                if self.problem.is_none() {
+                    self.files.clear();
+                }
+            }
+            if theme::subtle_button(ui, icon::CLOSE, "Cancel").clicked() {
+                self.files.clear();
+                self.problem = None;
+            }
+        });
+    }
+
     fn turn_on(&mut self, ui: &mut Ui, lan: &Lan) {
-        theme::says(ui, "Chat with people on this network.");
+        theme::says(ui, "Chat and share files on this network.");
         card(ui, |ui| {
-            ui.label(strong("Your name"));
-            ui.add(
-                TextEdit::singleline(&mut self.name)
-                    .char_limit(LONGEST_NAME)
-                    .desired_width(f32::INFINITY),
-            );
-            ui.label(muted(
-                "People on this network who use Sali will see this name.",
-            ));
-            ui.add_space(6.0);
-            if theme::filled(ui, "Turn on chat", !self.name.trim().is_empty()).clicked() {
-                lan.start(&self.name);
+            let name = lan.read(|s| {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(vec2(44.0, 44.0), Sense::empty());
+                    profile::face(ui, rect.center(), 21.0, &s.name, s.public, &s.look);
+                    ui.vertical(|ui| {
+                        ui.add_space(4.0);
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.add(Label::new(strong(&s.name).size(15.0)).truncate());
+                        ui.label(muted("Others will see this name and icon."));
+                    });
+                });
+                s.name.clone()
+            });
+            ui.add_space(4.0);
+            if theme::filled(ui, icon::POWER, "Turn on", true).clicked() {
+                lan.start(&name);
             }
         });
         if let Some(problem) = lan.read(|s| s.problem.clone()) {
             ui.label(strong(problem));
         }
         ui.add_space(4.0);
-        ui.label(theme::quiet(
-            "Messages go straight from your PC to theirs, encrypted. They don't use the internet, and Claude can't read them.",
-        ));
+        let c = theme::colors(ui);
+        theme::icon_line(
+            ui,
+            icon::LOCK,
+            c.good,
+            theme::quiet(
+                "Messages and files go straight from your PC to theirs, encrypted. They don't use the internet, and Claude can't read them.",
+            ),
+        );
         ui.label(theme::quiet(
             "If Windows asks about network access, allow private networks.",
         ));
@@ -131,7 +374,8 @@ impl People {
             lan.read(|s| safety(ui, s, key, pressed));
             return;
         }
-        let height = (ui.available_height() - 62.0).max(90.0);
+        let staged = (self.files.len() as f32 * 36.0).min(118.0);
+        let height = (ui.available_height() - 62.0 - staged).max(90.0);
         ScrollArea::vertical()
             .id_salt("people chat")
             .max_height(height)
@@ -153,7 +397,7 @@ impl People {
                         ));
                     }
                     if let Some(chat) = chat {
-                        messages(ui, s, chat, to, pressed);
+                        messages(ui, lan, s, chat, to, pressed);
                     }
                 });
             });
@@ -175,9 +419,14 @@ impl People {
             .corner_radius(13)
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
+                self.chosen(ui);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let ready = !self.input.trim().is_empty();
-                    let clicked = theme::filled(ui, "Send", ready).clicked();
+                    let text = !self.input.trim().is_empty();
+                    let ready = text || !self.files.is_empty();
+                    let clicked = theme::filled(ui, icon::SEND, "Send", ready).clicked();
+                    if theme::icon_button(ui, icon::ATTACH, "Add files").clicked() {
+                        *pressed = Some(Pressed::Pick);
+                    }
                     let hint = match to {
                         To::Everyone => "Message everyone online",
                         To::Person(_) => "Write a message",
@@ -191,13 +440,20 @@ impl People {
                     );
                     let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                     if (clicked || enter) && ready {
-                        self.problem = match lan.send(to, &self.input) {
-                            Ok(()) => {
-                                self.input.clear();
-                                None
+                        let mut sent = Ok(());
+                        if !self.files.is_empty() {
+                            sent = lan.send_files(to, &self.files);
+                            if sent.is_ok() {
+                                self.files.clear();
                             }
-                            Err(e) => Some(e.to_string()),
-                        };
+                        }
+                        if text && sent.is_ok() {
+                            sent = lan.send(to, &self.input);
+                            if sent.is_ok() {
+                                self.input.clear();
+                            }
+                        }
+                        self.problem = sent.err().map(|e| e.to_string());
                         input.request_focus();
                     }
                 });
@@ -248,10 +504,17 @@ fn list(ui: &mut Ui, s: &State, pressed: &mut Option<Pressed>) {
             }
         });
     ui.horizontal(|ui| {
-        if theme::subtle_button(ui, "Turn off chat").clicked() {
-            *pressed = Some(Pressed::TurnOff);
+        if theme::filled(ui, icon::UPLOAD, "Send files", online > 0).clicked() {
+            *pressed = Some(Pressed::Pick);
         }
-        ui.add(Label::new(muted(format!("You are {}", s.name))).truncate());
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::icon_button(ui, icon::POWER, "Turn off chat and sharing").clicked() {
+                *pressed = Some(Pressed::TurnOff);
+            }
+            let (rect, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::empty());
+            profile::face(ui, rect.center(), 13.0, &s.name, s.public, &s.look);
+            ui.add(Label::new(muted(&s.name)).truncate());
+        });
     });
 }
 
@@ -281,24 +544,23 @@ fn row(ui: &mut Ui, name: &str, person: Option<&Person>, chat: &Chat, empty: &st
         .fill(c.card)
         .stroke(Stroke::new(1.0, c.line))
         .corner_radius(12)
-        .min_size(vec2(ui.available_width(), 50.0));
+        .min_size(vec2(ui.available_width(), 54.0));
     let response = ui.add(button);
     response.widget_info(|| {
         let text = format!("{name}, {} unread", chat.unread);
         egui::WidgetInfo::labeled(egui::Role::Button, true, text)
     });
     let rect = response.rect.shrink2(vec2(12.0, 7.0));
-    let dot = pos2(rect.left() + 4.0, rect.center().y);
+    let at = pos2(rect.left() + 18.0, rect.center().y);
     match person {
-        Some(p) if p.online() => drop(ui.painter().circle_filled(dot, 4.0, c.good)),
-        Some(_) => drop(
-            ui.painter()
-                .circle_stroke(dot, 3.5, Stroke::new(1.5, c.muted)),
-        ),
-        None => {}
+        Some(p) => {
+            profile::face(ui, at, 18.0, &p.name, p.key, &p.look);
+            profile::presence(ui, at, 18.0, p.online());
+        }
+        None => profile::group(ui, at, 18.0),
     }
     let mut text = rect;
-    text.min.x += if person.is_some() { 18.0 } else { 0.0 };
+    text.min.x += 48.0;
     if chat.unread > 0 {
         text.max.x -= 34.0;
         let at = pos2(rect.right() - 11.0, rect.center().y);
@@ -318,7 +580,7 @@ fn row(ui: &mut Ui, name: &str, person: Option<&Person>, chat: &Chat, empty: &st
             (Some(_), None) => format!("{}: ", m.name),
             _ => String::new(),
         };
-        format!("{who}{}", m.text.replace('\n', " "))
+        format!("{who}{}", preview(m).replace('\n', " "))
     });
     ui.scope_builder(egui::UiBuilder::new().max_rect(text), |ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
@@ -328,12 +590,14 @@ fn row(ui: &mut Ui, name: &str, person: Option<&Person>, chat: &Chat, empty: &st
                 .selectable(false)
                 .sense(Sense::empty())
         };
-        let checked = if person.is_some_and(|p| p.checked) {
-            "  ✔"
-        } else {
-            ""
-        };
-        ui.add(plain(strong(format!("{name}{checked}"))));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            if person.is_some_and(|p| p.checked) {
+                let c = theme::colors(ui);
+                ui.add(plain(theme::symbol(icon::SHIELD, 12.0).color(c.good)));
+            }
+            ui.add(plain(strong(name)));
+        });
         ui.add(plain(muted(last.unwrap_or_else(|| empty.into()))));
     });
     response.clicked()
@@ -341,8 +605,17 @@ fn row(ui: &mut Ui, name: &str, person: Option<&Person>, chat: &Chat, empty: &st
 
 fn header(ui: &mut Ui, s: &State, to: To, safety: bool, pressed: &mut Option<Pressed>) {
     ui.horizontal(|ui| {
-        if theme::subtle_button(ui, "Back").clicked() {
+        if theme::icon_button(ui, icon::BACK, "Back").clicked() {
             *pressed = Some(Pressed::Back);
+        }
+        let (rect, _) = ui.allocate_exact_size(vec2(34.0, 34.0), Sense::empty());
+        match to {
+            To::Everyone => profile::group(ui, rect.center(), 16.0),
+            To::Person(key) => {
+                if let Some(p) = s.person(key) {
+                    profile::face(ui, rect.center(), 16.0, &p.name, key, &p.look);
+                }
+            }
         }
         let (name, about) = match to {
             To::Everyone => {
@@ -360,7 +633,7 @@ fn header(ui: &mut Ui, s: &State, to: To, safety: bool, pressed: &mut Option<Pre
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if matches!(to, To::Person(_))
                 && !safety
-                && theme::subtle_button(ui, "Safety").clicked()
+                && theme::subtle_button(ui, icon::SHIELD, "Safety").clicked()
             {
                 *pressed = Some(Pressed::Safety);
             }
@@ -378,7 +651,7 @@ fn header(ui: &mut Ui, s: &State, to: To, safety: bool, pressed: &mut Option<Pre
 fn safety(ui: &mut Ui, s: &State, key: Key, pressed: &mut Option<Pressed>) {
     let Some(p) = s.person(key) else { return };
     card(ui, |ui| {
-        ui.label(strong("Safety code"));
+        theme::heading(ui, icon::SHIELD, "Safety code");
         ui.label(format!(
             "{} sees the same numbers under your name. Compare them in person or on a call. If they match, nobody is pretending to be either of you.",
             p.name
@@ -387,11 +660,12 @@ fn safety(ui: &mut Ui, s: &State, key: Key, pressed: &mut Option<Pressed>) {
         ui.label(RichText::new(s.safety_code(key)).monospace().size(15.0));
         ui.add_space(4.0);
         if p.checked {
-            ui.label(strong("✔  You compared this code"));
-            if theme::subtle_button(ui, "Undo").clicked() {
+            let c = theme::colors(ui);
+            theme::icon_line(ui, icon::CHECK, c.good, strong("You compared this code"));
+            if theme::subtle_button(ui, icon::UNDO, "Undo").clicked() {
                 *pressed = Some(Pressed::Checked(key, false));
             }
-        } else if theme::filled(ui, "The numbers match", true).clicked() {
+        } else if theme::filled(ui, icon::CHECK, "The numbers match", true).clicked() {
             *pressed = Some(Pressed::Checked(key, true));
         }
     });
@@ -403,20 +677,29 @@ fn safety(ui: &mut Ui, s: &State, key: Key, pressed: &mut Option<Pressed>) {
             ("Blocking stops their messages, and yours to them.", "Block")
         };
         ui.label(text);
-        if theme::subtle_button(ui, button).clicked() {
+        if theme::subtle_button(ui, icon::BLOCK, button).clicked() {
             *pressed = Some(Pressed::Blocked(key, !p.blocked));
         }
     });
 }
 
-fn messages(ui: &mut Ui, s: &State, chat: &Chat, to: To, pressed: &mut Option<Pressed>) {
+fn messages(ui: &mut Ui, lan: &Lan, s: &State, chat: &Chat, to: To, pressed: &mut Option<Pressed>) {
     if chat.messages.is_empty() {
         ui.label(theme::quiet(match to {
             To::Everyone => "Write something to everybody who is online. Each person gets their own encrypted copy, and answers here go to everyone too.",
             To::Person(_) => "No messages yet. Only the two of you can read this chat.",
         }));
     }
-    let today = lan::local_time();
+    let today = crate::clock::local_time();
+    let mut act_on = None;
+    let mut bubble = |ui: &mut Ui, m: &Message, mine: bool| match &m.file {
+        None => message_bubble(ui, mine, &m.text),
+        Some(file) => {
+            if let Some(act) = files::show(ui, lan, m, file, to, &m.name) {
+                act_on = Some(act);
+            }
+        }
+    };
     for m in &chat.messages {
         let when = time(&m.when, &today);
         if let Some(key) = m.from {
@@ -427,21 +710,39 @@ fn messages(ui: &mut Ui, s: &State, chat: &Chat, to: To, pressed: &mut Option<Pr
                 } else {
                     m.name.clone()
                 };
-                ui.label(strong(name).size(12.5));
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if let Some(p) = s.person(key) {
+                        let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::empty());
+                        profile::face(ui, rect.center(), 10.0, &p.name, key, &p.look);
+                    }
+                    ui.label(strong(name).size(12.5));
+                });
             }
-            message_bubble(ui, false, &m.text);
+            bubble(ui, m, false);
             ui.label(muted(when));
         } else {
-            message_bubble(ui, true, &m.text);
+            bubble(ui, m, true);
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 ui.label(muted(format!("{}  {when}", delivery(m, to))));
                 let failed = m.waiting.is_empty() && !m.missing.is_empty();
-                if failed && theme::subtle_button(ui, "Send again").clicked() {
+                if failed && theme::subtle_button(ui, icon::REFRESH, "Send again").clicked() {
                     *pressed = Some(Pressed::Retry(to, m.id.clone()));
                 }
             });
         }
         ui.add_space(6.0);
+    }
+    if let Some(act) = act_on {
+        *pressed = Some(Pressed::File(to, act));
+    }
+}
+
+/// A message in one line.
+fn preview(m: &Message) -> String {
+    match &m.file {
+        Some(file) => format!("File: {}", file.name),
+        None => m.text.clone(),
     }
 }
 
@@ -482,6 +783,7 @@ mod tests {
             sent_to: 3,
             waiting: vec![key],
             missing: vec![],
+            file: None,
         };
         assert_eq!(delivery(&m, To::Everyone), "Sending…");
         m.missing = std::mem::take(&mut m.waiting);

@@ -1,4 +1,4 @@
-//! Draws Sali's artwork with the graphics card using cached OpenGL uniform locations.
+//! Draws Sali's character artwork with the graphics card using cached OpenGL uniform locations.
 
 use super::acting::Rig;
 use eframe::egui::{PaintCallback, Rect};
@@ -6,7 +6,7 @@ use eframe::egui_glow::CallbackFn;
 use eframe::glow::{self, HasContext};
 use std::sync::Arc;
 
-/// Height of the visible area in art pixels, with room above her head for jumps.
+/// Height of the visible area in art pixels, with room above her head for jumps & waving hands.
 const VIEW_HEIGHT: f32 = 1700.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -15,6 +15,8 @@ pub enum Art {
     Stand,
     Sit,
     Back,
+    Scared,
+    Fall,
 }
 
 /// Where anatomical & facial landmarks sit in the 1024 x 1536 reference coordinate space.
@@ -36,6 +38,8 @@ impl Art {
             Self::Stand => include_bytes!("../../assets/stand.png"),
             Self::Sit => include_bytes!("../../assets/sit.png"),
             Self::Back => include_bytes!("../../assets/back.png"),
+            Self::Scared => include_bytes!("../../assets/scared.png"),
+            Self::Fall => include_bytes!("../../assets/fall.png"),
         }
     }
 
@@ -78,6 +82,34 @@ impl Art {
                 skin_color: [0.0, 0.0, 0.0],
                 eye_bias: [0.0, 0.0],
                 face: None,
+            },
+            Self::Scared => Layout {
+                ground: [514.0, 1465.0],
+                scale: 0.90,
+                hips_y: 885.0,
+                neck: [518.0, 520.0],
+                bun: [435.0, 145.0, 130.0],
+                skin_color: [0.960, 0.735, 0.620],
+                eye_bias: [0.0, -0.05],
+                face: Some((
+                    0.02,
+                    [478.0, 382.0, 43.0, 33.0, 596.0, 385.0, 38.0, 32.0],
+                    [538.0, 472.0, 44.0, 22.0],
+                )),
+            },
+            Self::Fall => Layout {
+                ground: [525.0, 1480.0],
+                scale: 0.83,
+                hips_y: 900.0,
+                neck: [520.0, 575.0],
+                bun: [435.0, 185.0, 145.0],
+                skin_color: [0.960, 0.735, 0.620],
+                eye_bias: [0.0, 0.12],
+                face: Some((
+                    0.04,
+                    [482.0, 448.0, 44.0, 35.0, 598.0, 455.0, 38.0, 33.0],
+                    [540.0, 535.0, 44.0, 24.0],
+                )),
             },
         }
     }
@@ -124,7 +156,7 @@ struct Uniforms {
 pub struct Person {
     program: glow::Program,
     vertices: glow::VertexArray,
-    art: [glow::Texture; 3],
+    art: [glow::Texture; 5],
     u: Uniforms,
 }
 
@@ -139,7 +171,6 @@ void main() {
 unsafe fn load(gl: &glow::Context, art: Art) -> Result<glow::Texture, String> {
     let image = image::load_from_memory(art.png()).map_err(|e| e.to_string())?;
     let mut image = image.into_rgba8();
-    // Premultiply RGB by alpha so bilinear/mipmap filtering never bleeds transparent border texels.
     for p in image.pixels_mut() {
         let a = p[3] as u32;
         for c in &mut p.0[..3] {
@@ -199,6 +230,8 @@ impl Person {
                 load(gl, Art::Stand)?,
                 load(gl, Art::Sit)?,
                 load(gl, Art::Back)?,
+                load(gl, Art::Scared)?,
+                load(gl, Art::Fall)?,
             ];
             let loc = |name| gl.get_uniform_location(program, name);
             let u = Uniforms {
@@ -249,7 +282,6 @@ impl Person {
         let half = VIEW_HEIGHT / 2.0;
         let pixel = VIEW_HEIGHT / (rect.height() * pixels_per_point);
         let half_view = [half * rect.width() / rect.height(), half];
-        // Turned away from us, we see her back.
         let facing = rig.turn.cos();
         let turn_sin = rig.turn.sin();
         let art = if facing < 0.0 && rig.art == Art::Stand {

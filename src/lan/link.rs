@@ -5,6 +5,8 @@ use super::Key;
 use anyhow::{Context, Result, ensure};
 use snow::{Builder, TransportState};
 use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::time::Duration;
 
 const PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 const PROLOGUE: &[u8] = b"sali-chat-1";
@@ -14,6 +16,7 @@ const LARGEST: usize = 65535;
 pub struct Link<S> {
     stream: S,
     noise: TransportState,
+    buffer: Vec<u8>,
     /// The proven identity of the other side.
     pub peer: Key,
 }
@@ -37,6 +40,15 @@ fn read_part(stream: &mut impl Read) -> Result<Vec<u8>> {
     let mut part = vec![0; u16::from_be_bytes(length) as usize];
     stream.read_exact(&mut part)?;
     Ok(part)
+}
+
+impl Link<TcpStream> {
+    /// How long to wait for the other side, in seconds.
+    pub fn patience(&self, seconds: u64) -> Result<()> {
+        let time = Some(Duration::from_secs(seconds));
+        self.stream.set_read_timeout(time)?;
+        Ok(self.stream.set_write_timeout(time)?)
+    }
 }
 
 impl<S: Read + Write> Link<S> {
@@ -64,6 +76,7 @@ impl<S: Read + Write> Link<S> {
         Ok(Self {
             stream,
             noise: noise.into_transport_mode()?,
+            buffer: vec![],
             peer,
         })
     }
@@ -73,6 +86,35 @@ impl<S: Read + Write> Link<S> {
         let mut buffer = vec![0; plain.len() + 16];
         let length = self.noise.write_message(plain, &mut buffer)?;
         write_part(&mut self.stream, &buffer[..length])
+    }
+
+    /// Sends a large block as several messages, but in one go, which is much faster.
+    pub fn send_all(&mut self, plain: &[u8]) -> Result<()> {
+        let most = LARGEST - 16;
+        let parts = plain.len().div_ceil(most);
+        self.buffer.resize(plain.len() + parts * 18, 0);
+        let mut at = 0;
+        for part in plain.chunks(most) {
+            let (length, rest) = self.buffer[at..].split_at_mut(2);
+            let written = self.noise.write_message(part, rest)?;
+            length.copy_from_slice(&u16::try_from(written)?.to_be_bytes());
+            at += 2 + written;
+        }
+        self.stream.write_all(&self.buffer[..at])?;
+        Ok(self.stream.flush()?)
+    }
+
+    /// Like `receive`, but reuses the memory of `plain`.
+    pub fn receive_into(&mut self, plain: &mut Vec<u8>) -> Result<()> {
+        let mut length = [0; 2];
+        self.stream.read_exact(&mut length)?;
+        let length = u16::from_be_bytes(length) as usize;
+        self.buffer.resize(self.buffer.len().max(length), 0);
+        self.stream.read_exact(&mut self.buffer[..length])?;
+        plain.resize(LARGEST, 0);
+        let length = self.noise.read_message(&self.buffer[..length], plain)?;
+        plain.truncate(length);
+        Ok(())
     }
 
     pub fn receive(&mut self) -> Result<Vec<u8>> {
@@ -87,7 +129,7 @@ impl<S: Read + Write> Link<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::{TcpListener, TcpStream};
+    use std::net::TcpListener;
     use std::sync::{Arc, Mutex};
 
     /// Keeps a copy of everything that goes over the wire.

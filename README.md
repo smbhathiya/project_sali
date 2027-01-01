@@ -1,7 +1,7 @@
 # Sali
 
-A small Windows desktop companion. She sits in the corner of the screen, stands up when she
-is needed, and opens a panel that looks like her speech bubble.
+A small Windows desktop companion: a liquid-glass pill at the top of the screen, or Sali
+herself standing at the bottom. Either one opens a liquid-glass panel.
 
 - **Monitor**: processor, memory, disks, network and the apps that use the most memory. You
   can ask an app to close from here.
@@ -9,7 +9,9 @@ is needed, and opens a panel that looks like her speech bubble.
   reports.
 - **Claude**: chat with Claude about this PC. Claude can look things up, and can clean caches
   or close an app only after you press Allow.
-- **People**: encrypted chat with others on your network who use Sali, one-to-one or to everyone.
+- **People**: encrypted chat and file sharing with others on your network who use Sali, with one
+  person, several, or everyone.
+- **Notes**: write things down, and be reminded once, every day or every week.
 
 ## Run it
 
@@ -21,10 +23,28 @@ cargo run --release
 
 The app is then also at `target\release\sali.exe`.
 
-Click Sali or the tray icon to open the panel, and right-click her to see a move. Drag her or
-any empty part of the panel to move it. Drop the panel beside her and it becomes her speech
-bubble again. The tray menu shows or hides Sali and the panel separately, and has Quit. **Theme**, in the panel and in the tray menu,
-switches between Light, Dark and Same as Windows.
+Click the pill, Sali or the tray icon to open the panel. Click anywhere else to hide it. Drag the companion or any empty part
+of the panel to move it. Drop the panel beside the companion and they join again. The tray
+menu shows or hides the companion and the panel separately, and has Quit.
+
+The first time, Sali asks for your name and gives you an icon with your initials. You can choose
+another colour, a symbol or a photo, then or later in Settings. Others see your name and icon only
+while chat is on.
+
+**Settings** also switches between the pill and the girl, and between
+Light, Dark and Same as Windows.
+
+## Notes, reminders and notifications
+
+Write a note in the Notes tab and choose when to be reminded, or **No** for a plain note. A
+reminder pops up in the top right corner and stays until you press **Done** or **In 10 minutes**.
+
+- Reminders need Sali to be running. One that was missed shows the next time you start her.
+- New messages from people, and nearly full memory or disks, pop up too. Settings turns these
+  and the sound off.
+- Nothing pops up while the screen is locked, or filled by a game or a presentation. It waits.
+- Notes are saved in `%LOCALAPPDATA%\Sali\notes.dat`, encrypted for your Windows account.
+  Claude has no access to them.
 
 ## Connect Claude
 
@@ -41,8 +61,7 @@ offer Claude sign-in as their own feature or handle login tokens.
 
 ## Chat with people on your network
 
-Open the People tab on each PC, choose a name and press **Turn on chat**. People appear by
-themselves. Chat is off until you turn it on. If Windows asks about network access, allow
+Open the People tab on each PC and press **Turn on**. People appear by themselves. Chat is off until you turn it on. If Windows asks about network access, allow
 private networks. Guest Wi-Fi often keeps PCs apart, and then nobody appears.
 
 - Messages go straight from PC to PC, encrypted with the Noise protocol. A message to everyone
@@ -54,6 +73,25 @@ private networks. Guest Wi-Fi often keeps PCs apart, and then nobody appears.
   compare the numbers in person or on a call.
 - Messages to someone offline aren't delivered later by themselves. Press **Send again**.
 - Claude has no access to these chats.
+
+## Send files
+
+- **To one person or to everyone:** open the chat and press the paper clip, or drop files on the
+  panel. Then press **Send**.
+- **To several people:** press **Send files** under the list of people, and tick who should get them.
+
+Each person sees the file's name and size, and nothing is saved on their PC until they press
+**Accept**. Files go into `Downloads\Sali`. Up to 20 files go at once. Zip a folder before you
+send it.
+
+- Files use the same encrypted connections as messages. Only the people you sent a file to can
+  fetch it, and **Stop sharing** ends that.
+- Keep Sali running, and keep the file where it is, until everybody has it. If you change the file,
+  send it again.
+- A transfer that stops, for example because Wi-Fi drops, goes on where it was with **Continue**.
+- Several people can fetch at the same time. They share the speed of your network.
+- A received file never replaces another one and is never opened by itself. Windows treats it like
+  a download from the internet, and Sali points out files that can change the PC, such as programs.
 
 ## What keeps your files safe
 
@@ -70,9 +108,20 @@ private networks. Guest Wi-Fi often keeps PCs apart, and then nobody appears.
 ## Change how Sali looks
 
 Her pictures are in `assets`: `stand.png`, `sit.png`, `back.png` (720 x 1080, transparent
-background) and `face.png` (the app icon, 256 x 256). Replace them and rebuild. If her face is
+background). Replace them and rebuild. The app icon is `pill.png` (256 x 256). If her face is
 in a different place, update the positions in `Art::layout` in `src/ui/person.rs`, which are
 measured on a 1024 x 1536 version of the picture. Her moves are in `src/ui/acting.rs`.
+
+## Make a release
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\release.ps1
+```
+
+This runs the tests, builds the app with the next build number and puts it in `dist`, for
+example `dist\Sali-0.3.0-build-2.exe`. The version is shown in Settings and in the file's
+properties. Change `version` in `Cargo.toml` for a bigger step, such as 0.4.0. Builds made any
+other way are called "test build".
 
 ## Test
 
@@ -83,5 +132,12 @@ cargo test
 One more test talks to the real Claude CLI. It uses your plan, and always answers Deny:
 
 ```powershell
-cargo test -- --ignored
+cargo test live_chat -- --ignored
+```
+
+This measures file transfer inside one PC, without the network. It writes about 2.5 GB of temporary
+files and removes them:
+
+```powershell
+cargo test --release file_speed -- --ignored --nocapture
 ```

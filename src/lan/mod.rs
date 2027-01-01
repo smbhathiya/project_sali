@@ -4,11 +4,17 @@
 //! that key and a port. Names and messages travel over encrypted connections, straight from
 //! one PC to the other. A message to everyone is sent to each person separately.
 
+mod files;
 mod link;
-mod vault;
+mod look;
 
+use crate::clock::local_time;
+use crate::vault;
 use anyhow::{Context, Result, bail, ensure};
+use files::{Fetch, Offer, Ready};
+pub use files::{MOST_FILES, Progress, Progressing, Shared};
 use link::Link;
+pub use look::{Look, PHOTO, Photo, initials};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -18,7 +24,6 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
-pub use vault::local_time;
 
 pub const LONGEST_NAME: usize = 32;
 pub const LONGEST_TEXT: usize = 4000;
@@ -83,6 +88,8 @@ pub struct Message {
     pub sent_to: usize,
     pub waiting: Vec<Key>,
     pub missing: Vec<Key>,
+    #[serde(default)]
+    pub file: Option<Shared>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -117,6 +124,8 @@ pub struct Person {
     /// You compared the safety code with this person.
     pub checked: bool,
     pub blocked: bool,
+    #[serde(default)]
+    pub look: Look,
     pub chat: Chat,
     #[serde(skip)]
     online: Option<Online>,
@@ -131,9 +140,12 @@ impl Person {
 #[derive(Serialize, Deserialize)]
 pub struct State {
     secret: Key,
-    public: Key,
+    pub public: Key,
     pub on: bool,
+    /// Empty until you choose one.
     pub name: String,
+    #[serde(default)]
+    pub look: Look,
     pub people: Vec<Person>,
     pub everyone: Chat,
     #[serde(skip)]
@@ -190,7 +202,7 @@ impl State {
     }
 
     /// Finds or adds the person behind a proven key, and notes their name and address.
-    fn meet(&mut self, key: Key, name: &str, at: SocketAddr) -> Result<&mut Person> {
+    fn meet(&mut self, key: Key, name: &str, look: Option<Look>, at: SocketAddr) -> Result<()> {
         let i = match self.people.iter().position(|p| p.key == key) {
             Some(i) => i,
             None => {
@@ -200,6 +212,7 @@ impl State {
                     name: String::new(),
                     checked: false,
                     blocked: false,
+                    look: Look::default(),
                     chat: Chat::default(),
                     online: None,
                 });
@@ -208,11 +221,14 @@ impl State {
         };
         let person = &mut self.people[i];
         person.name = name.into();
+        if let Some(look) = look {
+            person.look = look;
+        }
         person.online = Some(Online {
             at,
             seen: Instant::now(),
         });
-        Ok(person)
+        Ok(())
     }
 }
 
@@ -224,6 +240,17 @@ struct Wire {
     port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     message: Option<WireMessage>,
+    /// How the sender looks. It can be large, so it only goes with a greeting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    look: Option<Look>,
+    /// Asks for a file, and the answer to that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fetch: Option<Fetch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ready: Option<Ready>,
+    /// A file this person doesn't want.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    declined: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -231,6 +258,8 @@ struct WireMessage {
     id: String,
     everyone: bool,
     text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<Offer>,
 }
 
 /// Removes characters that could hide or reorder text.
@@ -277,6 +306,8 @@ pub struct Config {
     targets: fn() -> Vec<SocketAddr>,
     /// How often this PC announces itself.
     every: Duration,
+    /// Where received files go.
+    downloads: PathBuf,
 }
 
 impl Default for Config {
@@ -286,6 +317,7 @@ impl Default for Config {
             port: PORT,
             targets: networks,
             every: Duration::from_secs(5),
+            downloads: crate::shell::downloads().unwrap_or_default().join("Sali"),
         }
     }
 }
@@ -297,6 +329,7 @@ struct Session {
     stop: AtomicBool,
     port: u16,
     calls: AtomicUsize,
+    uploads: AtomicUsize,
     greeting: Mutex<HashSet<Key>>,
     queues: Mutex<HashMap<Key, Sender<Job>>>,
     recent: Mutex<HashMap<Key, VecDeque<Instant>>>,
@@ -307,6 +340,8 @@ struct Inner {
     session: Mutex<Option<Arc<Session>>>,
     file: PathBuf,
     config: Config,
+    /// Running transfers, by message and person.
+    active: Mutex<HashMap<(String, Key), Arc<Progress>>>,
     wake: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -333,6 +368,7 @@ impl Lan {
                     public,
                     on: false,
                     name: String::new(),
+                    look: Look::default(),
                     people: vec![],
                     everyone: Chat::default(),
                     problem: None,
@@ -345,6 +381,7 @@ impl Lan {
             session: Mutex::new(None),
             file,
             config,
+            active: Default::default(),
             wake: Box::new(wake),
         }));
         if on {
@@ -393,6 +430,31 @@ impl Lan {
         });
     }
 
+    /// Changes your name and icon, and shows them to everybody who is online.
+    pub fn set_profile(&self, name: &str, look: Look) {
+        let name = clean(name, LONGEST_NAME, false);
+        if name.is_empty() {
+            return;
+        }
+        let online: Vec<_> = self.change(|s| {
+            s.name = name;
+            s.look = look;
+            let people = s.people.iter().filter(|p| !p.blocked);
+            people
+                .filter_map(|p| Some((p.key, p.online.as_ref()?.at)))
+                .collect()
+        });
+        let Some(session) = self.0.session.lock().unwrap().clone() else {
+            return;
+        };
+        let lan = self.clone();
+        std::thread::spawn(move || {
+            for (key, at) in online {
+                let _ = lan.call(&session, key, at, None);
+            }
+        });
+    }
+
     pub fn stop(&self) {
         self.end_session();
         self.change(|s| {
@@ -430,6 +492,7 @@ impl Lan {
             stop: AtomicBool::new(false),
             port: listener.local_addr()?.port(),
             calls: AtomicUsize::new(0),
+            uploads: AtomicUsize::new(0),
             greeting: Default::default(),
             queues: Default::default(),
             recent: Default::default(),
@@ -514,15 +577,51 @@ impl Lan {
         });
     }
 
-    fn wire(&self, session: &Session, message: Option<WireMessage>) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec(&Wire {
-            name: self.state().name.clone(),
+    /// What every connection starts with.
+    fn wire(&self, session: &Session, greeting: bool) -> Wire {
+        let state = self.state();
+        Wire {
+            name: state.name.clone(),
             port: session.port,
-            message,
-        })?)
+            message: None,
+            look: greeting.then(|| state.look.clone()),
+            fetch: None,
+            ready: None,
+            declined: None,
+        }
     }
 
-    /// Connects to a person, makes sure it is them, and hands over a message.
+    fn address(&self, key: Key) -> Option<SocketAddr> {
+        let state = self.state();
+        let person = state.person(key).filter(|p| !p.blocked)?;
+        Some(person.online.as_ref()?.at)
+    }
+
+    /// Connects to a person, makes sure it is them, and exchanges one message each way.
+    fn talk(
+        &self,
+        session: &Session,
+        key: Key,
+        at: SocketAddr,
+        wire: &Wire,
+    ) -> Result<(Link<TcpStream>, Wire)> {
+        let stream = TcpStream::connect_timeout(&at, Duration::from_secs(3))?;
+        patient(&stream)?;
+        let secret = self.state().secret;
+        let mut link = Link::open(stream, &secret, true)?;
+        ensure!(link.peer == key, "somebody else answered");
+        link.send(&serde_json::to_vec(wire)?)?;
+        let mut reply: Wire = serde_json::from_slice(&link.receive()?)?;
+        let name = clean(&reply.name, LONGEST_NAME, false);
+        ensure!(!name.is_empty(), "no name");
+        if !session.stop.load(SeqCst) {
+            let look = reply.look.take();
+            self.change(|s| s.meet(key, &name, look, at))?;
+        }
+        Ok((link, reply))
+    }
+
+    /// Hands over a message, or only says hello.
     fn call(
         &self,
         session: &Session,
@@ -530,19 +629,9 @@ impl Lan {
         at: SocketAddr,
         message: Option<WireMessage>,
     ) -> Result<()> {
-        let stream = TcpStream::connect_timeout(&at, Duration::from_secs(3))?;
-        patient(&stream)?;
-        let secret = self.state().secret;
-        let mut link = Link::open(stream, &secret, true)?;
-        ensure!(link.peer == key, "somebody else answered");
-        link.send(&self.wire(session, message)?)?;
-        let reply: Wire = serde_json::from_slice(&link.receive()?)?;
-        let name = clean(&reply.name, LONGEST_NAME, false);
-        ensure!(!name.is_empty(), "no name");
-        if !session.stop.load(SeqCst) {
-            self.change(|s| s.meet(key, &name, at).map(|_| ()))?;
-        }
-        Ok(())
+        let mut wire = self.wire(session, message.is_none());
+        wire.message = message;
+        self.talk(session, key, at, &wire).map(|_| ())
     }
 
     fn take_calls(&self, session: &Arc<Session>, listener: TcpListener) {
@@ -569,7 +658,7 @@ impl Lan {
         let secret = self.state().secret;
         let mut link = Link::open(stream, &secret, false)?;
         let key = link.peer;
-        let wire: Wire = serde_json::from_slice(&link.receive()?)?;
+        let mut wire: Wire = serde_json::from_slice(&link.receive()?)?;
         let name = clean(&wire.name, LONGEST_NAME, false);
         ensure!(!name.is_empty(), "no name");
         {
@@ -577,17 +666,22 @@ impl Lan {
             let blocked = state.person(key).is_some_and(|p| p.blocked);
             ensure!(key != state.public && !blocked, "not welcome");
         }
-        if wire.message.is_some() {
+        let hello = wire.look.is_some();
+        if wire.message.is_some() || wire.declined.is_some() {
             self.slow_down(session, key)?;
         }
         ensure!(!session.stop.load(SeqCst), "chat is off");
         self.change(|s| {
-            s.meet(key, &name, SocketAddr::new(from, wire.port))?;
+            let at = SocketAddr::new(from, wire.port);
+            s.meet(key, &name, wire.look.take(), at)?;
             let Some(message) = wire.message else {
                 return Ok(());
             };
             let text = clean(&message.text, LONGEST_TEXT, true);
-            ensure!(!text.is_empty() && message.id.len() <= 64, "empty");
+            // The id becomes part of a file's name.
+            let plain = message.id.bytes().all(|b| b.is_ascii_alphanumeric());
+            ensure!(!text.is_empty(), "empty");
+            ensure!(plain && (1..=64).contains(&message.id.len()), "bad id");
             let to = if message.everyone {
                 To::Everyone
             } else {
@@ -607,11 +701,18 @@ impl Lan {
                     sent_to: 0,
                     waiting: vec![],
                     missing: vec![],
+                    file: message.file.map(Offer::received),
                 });
             }
             Ok(())
         })?;
-        link.send(&self.wire(session, None)?)
+        if let Some(id) = wire.declined {
+            self.note_decline(key, &id);
+        }
+        match wire.fetch {
+            Some(fetch) => self.serve(session, &mut link, key, fetch),
+            None => link.send(&serde_json::to_vec(&self.wire(session, hello))?),
+        }
     }
 
     fn slow_down(&self, session: &Session, key: Key) -> Result<()> {
@@ -627,6 +728,11 @@ impl Lan {
     pub fn send(&self, to: To, text: &str) -> Result<()> {
         let text = clean(text, LONGEST_TEXT, true);
         ensure!(!text.is_empty(), "Write something first");
+        self.add(to, text, None)
+    }
+
+    /// Puts your message in the chat and sends it.
+    fn add(&self, to: To, text: String, mut file: Option<Shared>) -> Result<()> {
         let mut id = [0; 16];
         getrandom::fill(&mut id)?;
         let id = hex(&id);
@@ -639,6 +745,9 @@ impl Lan {
                 }
             };
             ensure!(!waiting.is_empty(), "Nobody else is online");
+            if let Some(file) = &mut file {
+                file.to = waiting.clone();
+            }
             let name = s.name.clone();
             let chat = s.chat_mut(to).context("This person is gone")?;
             chat.add(Message {
@@ -650,6 +759,7 @@ impl Lan {
                 sent_to: waiting.len(),
                 waiting,
                 missing: vec![],
+                file,
             });
             Ok(())
         })?;
@@ -669,11 +779,14 @@ impl Lan {
 
     /// Each person has a queue, which keeps messages in order.
     fn post(&self, to: To, id: &str) {
-        let Some((text, waiting)) = self
-            .state()
-            .chat_mut(to)
-            .and_then(|c| c.find(id))
-            .map(|m| (m.text.clone(), m.waiting.clone()))
+        let Some((text, file, waiting)) =
+            self.state().chat_mut(to).and_then(|c| c.find(id)).map(|m| {
+                let file = m.file.as_ref().map(|f| Offer {
+                    name: f.name.clone(),
+                    size: f.size,
+                });
+                (m.text.clone(), file, m.waiting.clone())
+            })
         else {
             return;
         };
@@ -693,6 +806,7 @@ impl Lan {
                 id: id.into(),
                 everyone: to == To::Everyone,
                 text: text.clone(),
+                file: file.clone(),
             };
             let _ = queue.send((to, message));
         }
@@ -706,11 +820,7 @@ impl Lan {
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             let id = message.id.clone();
-            let at = self
-                .state()
-                .person(key)
-                .filter(|p| !p.blocked)
-                .and_then(|p| Some(p.online.as_ref()?.at));
+            let at = self.address(key);
             let sent = match at {
                 Some(at) => self.call(session, key, at, Some(message)),
                 None => Err(anyhow::anyhow!("offline")),
@@ -768,6 +878,9 @@ impl State {
         for chat in people.chain([&mut self.everyone]) {
             for m in &mut chat.messages {
                 m.missing.append(&mut m.waiting);
+                if let Some(file) = &mut m.file {
+                    file.settle();
+                }
             }
         }
     }

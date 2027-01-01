@@ -205,55 +205,46 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         r.head_look[1] = r.head_look[1].max(0.24);
     }
 
-    // Picked up off the ground and dangling from the user's cursor!
+    // Picked up off the ground: dedicated scared flailing pose with rapid kicking & pendulum swing!
     if let Some(([vx, vy], swing)) = mood.carrying {
-        let speed = (vx * vx + vy * vy).sqrt();
         let pull_up = (-vy / 950.0).clamp(-0.45, 1.0);
-        r.art = Art::Stand;
-        // Visibly lifted & dangling with playful kicking sway.
-        r.lift = 38.0 + 9.0 * (time * 6.8).sin() + pull_up.max(0.0) * 18.0;
-        r.lean = (swing * 0.064 + 0.012 * (time * 5.8).sin()).clamp(-0.076, 0.076);
-        r.hip = swing * 28.0 + 13.0 * (time * 8.2).sin();
-        r.tilt = -swing * 0.16 + 0.08 * (time * 5.8).cos();
-        // Stretching when pulled upward, tucking slightly when lowered.
-        r.stretch = (1.036 + pull_up * 0.032).clamp(0.96, 1.068);
+        r.art = Art::Scared;
+        r.lift = 24.0 + 11.0 * (time * 13.5).sin() + pull_up.max(0.0) * 16.0;
+        r.lean = (swing * 0.062 + 0.015 * (time * 17.0).sin()).clamp(-0.076, 0.076);
+        r.hip = swing * 24.0 + 18.0 * (time * 15.0).sin();
+        r.shift = 4.0 * (time * 24.0).sin();
+        r.tilt = -swing * 0.14 + 0.09 * (time * 13.0).cos();
+        r.stretch = (1.025 + pull_up * 0.032 + 0.018 * (time * 16.0).sin()).clamp(0.96, 1.068);
+        // Panicked darting eyes while suspended in mid-air!
         r.look = [
-            (vx / 380.0).tanh() * 0.65,
-            (-0.38 + vy / 1100.0).clamp(-0.65, 0.35),
+            ((vx / 340.0).tanh() * 0.55 + 0.35 * (time * 7.5).sin()).clamp(-0.85, 0.85),
+            (0.22 + vy / 1100.0).clamp(-0.45, 0.45),
         ];
-        r.head_look = [r.look[0] * 0.95, r.look[1] * 0.90];
-        r.brow = 0.88;
-        r.blush = 0.86;
-        if speed > 110.0 || pull_up > 0.2 {
-            // Adorable surprised "wah! / ooh!" when lifted up or swung around.
-            r.talk = (0.28 + speed / 1900.0).clamp(0.28, 0.56);
-            r.vowel = -0.60;
-            r.smile = 0.52;
-        } else {
-            // Suspended mid-air: dangling and smiling cutely at the user.
-            r.talk = 0.0;
-            r.smile = 0.94;
-        }
+        r.head_look = [r.look[0] * 0.80, r.look[1] * 0.75];
+        r.talk = 0.0; // Scared artwork already has an expressive 3D open panicked mouth
+        r.smile = 0.0;
+        r.brow = 0.0;
+        r.blush = 0.65;
         return r;
     }
 
-    // Free-falling back down to the floor under gravity after being dropped!
+    // Dropped in mid-air: dedicated free-falling pose with wind-blown hair & flailing arms!
     if let Some([vx, vy]) = mood.falling {
-        let fall = (vy / 1100.0).clamp(0.0, 1.2);
-        let drift = (-vx / 500.0).tanh();
-        r.art = Art::Stand;
-        r.lift = 16.0;
-        r.stretch = (1.02 + fall * 0.042).clamp(1.0, 1.068);
-        r.lean = (drift * 0.045).clamp(-0.07, 0.07);
-        r.hip = drift * 18.0 + 10.0 * (time * 11.0).sin();
-        r.tilt = -drift * 0.12 + 0.06 * (time * 9.0).sin();
-        r.look = [(vx / 450.0).tanh() * 0.5, 0.35];
-        r.head_look = [r.look[0], 0.28];
-        r.brow = 0.92;
-        r.blush = 0.88;
-        r.talk = (0.30 + fall * 0.22).clamp(0.30, 0.56);
-        r.vowel = -0.50;
-        r.smile = 0.45;
+        let fall = (vy / 1000.0).clamp(0.0, 1.2);
+        let drift = (-vx / 480.0).tanh();
+        r.art = Art::Fall;
+        r.lift = 10.0;
+        r.stretch = (1.015 + fall * 0.045).clamp(1.0, 1.068);
+        r.lean = (drift * 0.048 + 0.016 * (time * 19.0).sin()).clamp(-0.072, 0.072);
+        r.hip = drift * 18.0 + 16.0 * (time * 18.0).sin();
+        r.shift = 3.5 * (time * 22.0).cos();
+        r.tilt = -drift * 0.12 + 0.08 * (time * 15.0).sin();
+        r.look = [(vx / 450.0).tanh() * 0.45, 0.38];
+        r.head_look = [r.look[0], 0.30];
+        r.talk = 0.0; // Fall artwork already has an expressive 3D open falling scream
+        r.smile = 0.0;
+        r.brow = 0.0;
+        r.blush = 0.70;
         return r;
     }
 
@@ -464,9 +455,9 @@ mod tests {
             },
             None,
         );
-        assert_eq!(carried.art, Art::Stand);
-        assert!(carried.lean < -0.02 && carried.blush > 0.7 && carried.brow > 0.7);
-        assert!(carried.stretch > 1.03 && carried.lift > 35.0);
+        assert_eq!(carried.art, Art::Scared);
+        assert!(carried.lean < -0.02 && carried.blush > 0.5);
+        assert!(carried.stretch > 1.01 && carried.lift > 15.0);
 
         let falling = pose(
             1.5,
@@ -478,7 +469,8 @@ mod tests {
             },
             None,
         );
-        assert!(falling.stretch > 1.03 && falling.brow > 0.85 && falling.talk > 0.25);
+        assert_eq!(falling.art, Art::Fall);
+        assert!(falling.stretch > 1.03 && falling.blush > 0.5);
 
         let patted = pose(
             2.0,
