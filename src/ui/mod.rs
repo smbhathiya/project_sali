@@ -5,6 +5,7 @@ mod avatar;
 mod chat;
 mod clean;
 mod device;
+mod people;
 mod person;
 pub mod theme;
 
@@ -37,6 +38,7 @@ enum Tab {
     Monitor,
     Clean,
     Claude,
+    People,
 }
 
 enum Command {
@@ -53,8 +55,11 @@ pub struct App {
     device: device::Device,
     clean: clean::Clean,
     chat: chat::Chat,
+    people: people::People,
+    /// Unread messages that Sali has already pointed out.
+    unread: usize,
     commands: Receiver<Command>,
-    _tray: TrayIcon,
+    tray: TrayIcon,
     tab: Tab,
     panel: bool,
     /// The panel window was just created.
@@ -108,6 +113,7 @@ fn tray(ctx: &Context) -> anyhow::Result<(TrayIcon, Receiver<Command>)> {
         ("monitor", "Monitor"),
         ("clean", "Clean"),
         ("claude", "Claude"),
+        ("people", "People"),
         ("", ""),
         ("theme", "Theme"),
         ("quit", "Quit"),
@@ -133,6 +139,7 @@ fn tray(ctx: &Context) -> anyhow::Result<(TrayIcon, Receiver<Command>)> {
             "monitor" => Command::Open(Tab::Monitor),
             "clean" => Command::Open(Tab::Clean),
             "claude" => Command::Open(Tab::Claude),
+            "people" => Command::Open(Tab::People),
             id => match theme::CHOICES.iter().find(|(_, name)| *name == id) {
                 Some((choice, _)) => Command::Theme(*choice),
                 None => Command::Quit,
@@ -189,8 +196,10 @@ impl App {
             device: Default::default(),
             clean: Default::default(),
             chat,
+            people: people::People::new(ctx),
+            unread: 0,
             commands,
-            _tray: tray,
+            tray,
             tab: Tab::Monitor,
             panel: false,
             panel_new: false,
@@ -199,6 +208,32 @@ impl App {
             placed: false,
             quitting: false,
         })
+    }
+
+    /// New messages make Sali wave, and show a number beside her until they are read.
+    fn point_out_messages(&mut self, ui: &Ui, now: f64) {
+        let unread = self.people.unread();
+        if unread > self.unread && self.girl {
+            self.avatar.play(Action::Greet, now);
+        }
+        if unread != self.unread {
+            let text = match unread {
+                0 => "Sali".to_string(),
+                1 => "Sali: 1 new message".into(),
+                n => format!("Sali: {n} new messages"),
+            };
+            let _ = self.tray.set_tooltip(Some(text));
+            self.unread = unread;
+        }
+        if unread > 0 && self.girl {
+            let c = theme::colors(ui);
+            let head = ui.max_rect().center_bottom() - vec2(-52.0, self.avatar.body().y - 8.0);
+            let count = unread.min(99).to_string();
+            let font = egui::FontId::new(13.0, theme::bold());
+            ui.painter().circle(head, 13.0, c.accent, Stroke::new(2.0, c.paper));
+            ui.painter()
+                .text(head, egui::Align2::CENTER_CENTER, count, font, c.accent_ink);
+        }
     }
 
     fn open(&mut self, tab: Tab) {
@@ -290,10 +325,16 @@ impl App {
                 .inner_margin(Margin::same(3))
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().button_padding.x = 5.0;
+                    let people = match self.unread {
+                        0 => "People".to_string(),
+                        n => format!("People {n}"),
+                    };
                     for (tab, name) in [
                         (Tab::Monitor, "Monitor"),
                         (Tab::Clean, "Clean"),
                         (Tab::Claude, "Claude"),
+                        (Tab::People, &people),
                     ] {
                         let on = self.tab == tab;
                         let label = strong(name)
@@ -307,7 +348,7 @@ impl App {
                                 Stroke::NONE
                             })
                             .corner_radius(7)
-                            .min_size(vec2(62.0, 24.0));
+                            .min_size(vec2(44.0, 24.0));
                         if ui.add(btn).clicked() {
                             self.tab = tab;
                         }
@@ -333,6 +374,7 @@ impl App {
         }
         match self.tab {
             Tab::Claude => self.chat.show(ui),
+            Tab::People => self.people.show(ui),
             Tab::Clean => self.clean.show(ui, &self.tools),
             Tab::Monitor => {
                 ScrollArea::vertical()
@@ -412,6 +454,9 @@ impl eframe::App for App {
             }
         } else if self.avatar.show(ui, mood) {
             self.panel = !self.panel;
+            if self.unread > 0 {
+                self.tab = Tab::People;
+            }
         }
         if let (Some(face), false) = (face, ctx.input(|i| i.pointer.any_down())) {
             self.place_avatar(&ctx, face);
@@ -423,6 +468,7 @@ impl eframe::App for App {
         } else {
             self.panel_new = true;
         }
+        self.point_out_messages(ui, now);
     }
 }
 

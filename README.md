@@ -9,6 +9,7 @@ is needed, and opens a panel that looks like her speech bubble.
   reports.
 - **Claude**: chat with Claude about this PC. Claude can look things up, and can clean caches
   or close an app only after you press Allow.
+- **People**: encrypted chat with others on your network who use Sali, one-to-one or to everyone.
 
 ## Run it
 
@@ -37,6 +38,22 @@ set `SALI_CLAUDE` to the full path of `claude.exe`.
 
 If you want to give Sali to other people, check Anthropic's terms first: other apps may not
 offer Claude sign-in as their own feature or handle login tokens.
+
+## Chat with people on your network
+
+Open the People tab on each PC, choose a name and press **Turn on chat**. People appear by
+themselves. Chat is off until you turn it on. If Windows asks about network access, allow
+private networks. Guest Wi-Fi often keeps PCs apart, and then nobody appears.
+
+- Messages go straight from PC to PC, encrypted with the Noise protocol. A message to everyone
+  is encrypted separately for each person who is online.
+- Others on the network can see that a PC runs Sali, but not your name or messages.
+- Chats are saved in `%LOCALAPPDATA%\Sali\chats.dat`, encrypted for your Windows account. The
+  newest 500 messages of each chat are kept.
+- Anyone can choose any name. To be sure who you are talking to, open **Safety** in a chat and
+  compare the numbers in person or on a call.
+- Messages to someone offline aren't delivered later by themselves. Press **Send again**.
+- Claude has no access to these chats.
 
 ## What keeps your files safe
 

@@ -298,7 +298,7 @@ fn describe(tool: &str) -> &'static str {
     }
 }
 
-fn message_bubble(ui: &mut Ui, mine: bool, text: &str) {
+pub(super) fn message_bubble(ui: &mut Ui, mine: bool, text: &str) {
     let c = theme::colors(ui);
     if !mine {
         Frame::new()
