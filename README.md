@@ -20,8 +20,9 @@ cargo run --release
 
 The app is then also at `target\release\sali.exe`.
 
-Click Sali or the tray icon to open the panel, drag her to move her, and right-click her to
-see a move. The tray menu can hide her or quit. **Theme**, in the panel and in the tray menu,
+Click Sali or the tray icon to open the panel, and right-click her to see a move. Drag her or
+any empty part of the panel to move it. Drop the panel beside her and it becomes her speech
+bubble again. The tray menu shows or hides Sali and the panel separately, and has Quit. **Theme**, in the panel and in the tray menu,
 switches between Light, Dark and Same as Windows.
 
 ## Connect Claude

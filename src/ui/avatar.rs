@@ -5,7 +5,8 @@ use super::person::{Art, Person};
 use super::theme::bold;
 use crate::windows;
 use eframe::egui::{
-    Align2, Color32, CursorIcon, FontId, Rect, Sense, Stroke, Ui, Vec2, ViewportCommand, pos2, vec2,
+    Align2, Color32, Context, CursorIcon, FontId, Rect, Sense, Stroke, Ui, Vec2, ViewportCommand,
+    pos2, vec2,
 };
 use std::f32::consts::{PI, TAU};
 use std::time::Duration;
@@ -70,6 +71,14 @@ impl Avatar {
     /// True when she has sat down and nothing is going on.
     pub fn at_rest(&self) -> bool {
         self.rig.art == Art::Sit && self.changing.is_none() && !self.hovered
+    }
+
+    /// Keeps the window empty while she is hidden; clicks go through it.
+    pub fn hide(&mut self, ctx: &Context) {
+        if !self.passthrough {
+            self.passthrough = true;
+            ctx.send_viewport_cmd(ViewportCommand::MousePassthrough(true));
+        }
     }
 
     /// Draws Sali and returns true when clicked. Dragging moves the window.
