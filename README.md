@@ -136,11 +136,11 @@ measured on a 1024 x 1536 version of the picture. Her moves are in `src/ui/actin
 ## Make a release
 
 GitHub builds and publishes Sali. You need the [GitHub CLI](https://cli.github.com), signed in with
-`gh auth login`. Write what is new in `release-notes.md`, commit your work, and run this in the
-project folder:
+`gh auth login`. Write what is new in `release-notes.md`, commit your work, and run this in CMD or
+PowerShell, in the project folder:
 
 ```bat
-release 0.5.0
+.\release 0.5.0
 ```
 
 This raises the version and build number, pushes them, and shows the progress. GitHub runs the
@@ -150,10 +150,8 @@ update. If a test fails, nothing is published.
 To only test and build what is pushed, without publishing:
 
 ```bat
-release test
+.\release test
 ```
-
-In PowerShell, write `.\release` instead of `release`.
 
 To build the setup on your own PC, run `powershell -ExecutionPolicy Bypass -File .\build-setup.ps1`.
 It needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) and puts the setup in `dist`. Builds made
