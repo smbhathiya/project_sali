@@ -92,6 +92,8 @@ The pill has a microphone too. Press it and ask: when you pause, Sali sends the 
 Her answer appears below the pill while she reads it aloud. Press the microphone again to send
 sooner, or to ask something else.
 
+The microphone buttons only show while a microphone is connected.
+
 This uses the speech recognition and voices that come with Windows. They work without the internet,
 and your voice isn't recorded. The microphone turns off when you press **Done** or **Send**, close
 the panel, or say nothing for 12 seconds. Recognition works in the languages Windows has it for,

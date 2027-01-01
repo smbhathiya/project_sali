@@ -10,6 +10,7 @@ use eframe::egui::{
     RichText, Role, ScrollArea, Sense, Spinner, Stroke, TextEdit, TextStyle, Ui, WidgetInfo, vec2,
 };
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -41,6 +42,7 @@ pub struct Chat {
     /// You pressed Clear, and haven't confirmed it yet.
     clearing: bool,
     speaker: Speaker,
+    microphone: Arc<AtomicBool>,
     /// Read every answer aloud, from the settings.
     pub aloud: bool,
     /// Read this answer aloud.
@@ -77,7 +79,7 @@ struct Ear {
 
 impl Chat {
     pub fn new(ctx: &Context, bridge: Bridge, helper: PathBuf, approvals: Approvals) -> Self {
-        let wake = ctx.clone();
+        let (wake, plugged) = (ctx.clone(), ctx.clone());
         let chat = Self {
             bridge,
             helper,
@@ -91,6 +93,7 @@ impl Chat {
             last_text: f64::NEG_INFINITY,
             clearing: false,
             speaker: Speaker::new(move || wake.request_repaint()),
+            microphone: voice::watch_microphones(move || plugged.request_repaint()),
             aloud: false,
             answer_aloud: false,
             unsaid: String::new(),
@@ -238,6 +241,11 @@ impl Chat {
         self.unsaid.clear();
         self.speaker.hush();
         self.end_talk();
+    }
+
+    /// Without a microphone, nothing offers to listen.
+    pub fn can_listen(&self) -> bool {
+        self.microphone.load(SeqCst)
     }
 
     pub fn listening(&self) -> bool {
@@ -601,7 +609,9 @@ impl Chat {
                                 if theme::subtle_button(ui, icon::STOP, "Done").clicked() {
                                     self.stop_listening();
                                 }
-                            } else if theme::icon_button(ui, icon::MIC, "Speak").clicked() {
+                            } else if self.can_listen()
+                                && theme::icon_button(ui, icon::MIC, "Speak").clicked()
+                            {
                                 self.start_listening(ui.ctx());
                             }
                         }

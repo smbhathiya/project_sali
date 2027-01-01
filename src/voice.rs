@@ -38,6 +38,28 @@ fn make<T: Interface>(class: &GUID) -> windows::core::Result<T> {
     unsafe { CoCreateInstance(class, None, CLSCTX_ALL) }
 }
 
+fn has_microphone() -> bool {
+    // SAFETY: only counts devices.
+    unsafe { waveInGetNumDevs() > 0 }
+}
+
+/// Is a microphone connected? Stays right when one is plugged in or out.
+pub fn watch_microphones(wake: impl Fn() + Send + 'static) -> Arc<AtomicBool> {
+    let found = Arc::new(AtomicBool::new(false));
+    let shared = Arc::downgrade(&found);
+    std::thread::spawn(move || {
+        while let Some(found) = shared.upgrade() {
+            let now = has_microphone();
+            if found.swap(now, SeqCst) != now {
+                wake();
+            }
+            drop(found);
+            std::thread::sleep(Duration::from_secs(2));
+        }
+    });
+    found
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Heard {
     /// The words so far. They can still change.
@@ -89,10 +111,8 @@ struct Source {
 
 fn microphone() -> Result<Source> {
     let com = Com::new();
-    // SAFETY: only counts devices.
-    let found = unsafe { waveInGetNumDevs() } > 0;
     ensure!(
-        found,
+        has_microphone(),
         "I can't find a microphone. Connect one and try again."
     );
     let sound = make(&SpMMAudioIn).context("I can't use your microphone.")?;
@@ -298,7 +318,7 @@ mod tests {
 
     #[test]
     fn says_when_there_is_no_microphone() {
-        if unsafe { waveInGetNumDevs() } > 0 {
+        if has_microphone() {
             return;
         }
         let ear = listen(|| {});

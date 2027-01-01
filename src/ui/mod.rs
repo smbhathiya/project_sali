@@ -409,7 +409,7 @@ impl App {
             return;
         };
         let area = screen(ctx, pill.center());
-        let (pressed, reshaped) = self.talk.show(ctx, &self.glass, area, pill, &talk);
+        let (pressed, reshaped) = self.talk.show(ctx, &self.glass, area, pill, &talk, self.chat.can_listen());
         if reshaped {
             self.clean_frames = self.clean_frames.max(4);
         }
@@ -744,9 +744,11 @@ impl App {
                 theme::heading(ui, icons::SPEAKER, "Voice");
                 let mut alerts = notes.alerts();
                 ui.checkbox(&mut alerts.aloud, "Read every answer aloud");
-                ui.label(theme::muted(
-                    "Sali always answers aloud when you ask by voice. Press the microphone on the pill or in the Claude tab to speak.",
-                ));
+                ui.label(theme::muted(if self.chat.can_listen() {
+                    "Sali always answers aloud when you ask by voice. Press the microphone on the pill or in the Claude tab to speak."
+                } else {
+                    "Connect a microphone to talk to Sali. Its button then appears on the pill and in the Claude tab."
+                }));
                 notes.set_alerts(alerts);
             });
         }
@@ -841,6 +843,7 @@ impl eframe::App for App {
             self.avatar.play(action, now);
             self.liquid.play(action, now);
         }
+        self.liquid.microphone = self.chat.can_listen() || self.chat.listening();
         let talking = self.chat.talking(now);
         let mood = acting::Mood {
             resting: !self.beside_her(),

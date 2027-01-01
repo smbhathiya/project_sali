@@ -193,6 +193,8 @@ pub struct Liquid {
     worry: f32,
     ripple_at: Option<f64>,
     passthrough: bool,
+    /// Show the microphone. The PC has one.
+    pub microphone: bool,
 
     /// Interactive drag: stretches with liquid tension first, then detaches smoothly if pulled far.
     dragging: bool,
@@ -220,6 +222,7 @@ impl Default for Liquid {
             worry: 0.0,
             ripple_at: None,
             passthrough: false,
+            microphone: false,
             dragging: false,
             os_drag: false,
             detached: false,
@@ -269,7 +272,7 @@ impl Liquid {
 
     fn hit(&self, center: Pos2, at: Option<Pos2>) -> Hit {
         match at {
-            Some(at) if at.distance(self.microphone(center)) <= MICROPHONE + 3.0 => Hit::Microphone,
+            Some(at) if self.microphone && at.distance(self.microphone(center)) <= MICROPHONE + 3.0 => Hit::Microphone,
             _ => Hit::Body,
         }
     }
@@ -525,7 +528,9 @@ impl Liquid {
 
         let center = rect.center();
         let pointed = hovered && self.hit(center, response.hover_pos()) == Hit::Microphone;
-        self.paint_microphone(ui, mood.listening, pointed, now);
+        if self.microphone {
+            self.paint_microphone(ui, mood.listening, pointed, now);
+        }
 
         let hit = self.hit(center, response.interact_pointer_pos());
         let right_clicked = response.secondary_clicked();
@@ -576,6 +581,9 @@ mod tests {
     fn the_microphone_is_only_at_the_right_end() {
         let mut pill = Liquid::default();
         let center = pos2(140.0, 48.0);
+        let end = center + vec2(pill.pill_half[0] - 14.0, 0.0);
+        assert_eq!(pill.hit(center, Some(end)), Hit::Body, "no microphone");
+        pill.microphone = true;
         for half in [[62.0, 16.5], [92.0, 20.5]] {
             pill.pill_half = half;
             let end = center + vec2(half[0] - 14.0, 0.0);

@@ -42,10 +42,11 @@ impl Card {
         screen: Rect,
         pill: Rect,
         talk: &Talk,
+        microphone: bool,
     ) -> (Option<Pressed>, bool) {
         let (at, tail) = below_or_above(pill, vec2(WIDTH, self.height), screen);
         let shown = hang(ctx, glass, "talk", at, Some(tail), &mut self.height, |ui| {
-            content(ui, talk)
+            content(ui, talk, microphone)
         });
         if matches!(talk, Talk::Answer(_, true) | Talk::Trouble(_)) {
             self.left -= shown.alone;
@@ -61,7 +62,7 @@ impl Card {
     }
 }
 
-fn content(ui: &mut Ui, talk: &Talk) -> Option<Pressed> {
+fn content(ui: &mut Ui, talk: &Talk, microphone: bool) -> Option<Pressed> {
     let c = theme::colors(ui);
     let mut pressed = None;
     let (picture, color, title) = match talk {
@@ -108,7 +109,7 @@ fn content(ui: &mut Ui, talk: &Talk) -> Option<Pressed> {
     }
     if matches!(talk, Talk::Answer(..) | Talk::Trouble(_)) {
         ui.horizontal(|ui| {
-            if theme::filled(ui, icon::MIC, "Ask again", true).clicked() {
+            if microphone && theme::filled(ui, icon::MIC, "Ask again", true).clicked() {
                 pressed = Some(Pressed::Microphone);
             }
             if theme::subtle_button(ui, icon::CHAT, "Open chat").clicked() {
