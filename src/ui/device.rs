@@ -120,13 +120,14 @@ fn summary(s: &Snapshot) -> String {
         Load::Strained => "Your PC is struggling.",
     };
     let full = s.disks.iter().find(|d| percent(d.used, d.total) >= 90.0);
-    let why = if s.memory_percent() >= 80.0 {
+    let calm = s.load() == Load::Calm;
+    let why = if !calm && s.memory_percent() >= 80.0 {
         let app = s.apps.first().map(|a| a.name.trim_end_matches(".exe"));
         match app {
             Some(app) => format!("Memory is filling up, and {app} uses the most."),
             None => "Memory is filling up.".into(),
         }
-    } else if s.cpu >= 80.0 {
+    } else if !calm && s.cpu >= 50.0 {
         "The processor is working hard.".into()
     } else if let Some(d) = full {
         format!("Disk {} is almost full.", d.name)
@@ -175,13 +176,17 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(summary(&s), "Your PC is running well.");
+        // Fairly full, but not enough to call the PC busy.
+        s.memory_used = 81;
+        s.memory_total = 100;
+        assert_eq!(summary(&s), "Your PC is running well.");
         s.disks.push(DiskUse {
             name: "C:".into(),
             used: 95,
             total: 100,
         });
         assert!(summary(&s).ends_with("Disk C: is almost full."));
-        s.memory_used = 9;
+        s.memory_used = 90;
         assert!(summary(&s).ends_with("Memory is filling up."));
     }
 }
