@@ -13,6 +13,7 @@ mod tools;
 mod ui;
 mod update;
 mod vault;
+mod voice;
 mod windows;
 
 fn main() -> eframe::Result {

@@ -22,6 +22,12 @@ pub fn now() -> i64 {
     day * DAY + i64::from(t.wHour) * HOUR + i64::from(t.wMinute)
 }
 
+/// The day in a text such as "2027-01-31 09:05".
+pub fn day_of(when: &str) -> Option<i64> {
+    let mut parts = when.get(..10)?.split('-').map(|p| p.parse().ok());
+    Some(day_number(parts.next()??, parts.next()??, parts.next()??))
+}
+
 /// The local date and time, such as "2027-01-31 09:05".
 pub fn local_time() -> String {
     let t = local();
@@ -89,6 +95,8 @@ mod tests {
     #[test]
     fn dates_are_right() {
         assert_eq!(day_number(1970, 1, 1), 0);
+        assert_eq!(day_of("1970-01-03 09:05"), Some(2));
+        assert_eq!(day_of("soon"), None);
         assert_eq!(day_number(2000, 3, 1), 11_017);
         for day in -200_000..200_000 {
             let (y, m, d) = date(day);

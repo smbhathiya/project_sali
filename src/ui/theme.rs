@@ -206,6 +206,9 @@ pub mod icon {
     pub const BOLT: char = '\u{E945}';
     pub const STUDY: char = '\u{E7BE}';
     pub const WARNING: char = '\u{E7BA}';
+    pub const MIC: char = '\u{E720}';
+    pub const SPEAKER: char = '\u{E767}';
+    pub const COPY: char = '\u{E8C8}';
     pub const POWER: char = '\u{E7E8}';
 }
 
@@ -234,6 +237,41 @@ pub fn icon_line(ui: &mut Ui, icon: char, color: Color32, text: RichText) {
         ui.add(Label::new(symbol(icon, 12.0).color(color)).selectable(false));
         ui.add(Label::new(text).wrap());
     });
+}
+
+/// Asks before something is deleted. Gives the answer once there is one.
+pub fn sure(ui: &mut Ui, question: &str, detail: &str, yes: &str) -> Option<bool> {
+    let answer = urgent(ui, |ui| {
+        ui.label(strong(question).size(15.0));
+        ui.label(muted(detail));
+        ui.horizontal(|ui| {
+            let yes = filled(ui, icon::DELETE, yes, true).clicked();
+            let no = subtle_button(ui, icon::CLOSE, "Cancel").clicked();
+            (yes || no).then_some(yes)
+        })
+        .inner
+    });
+    ui.add_space(6.0);
+    answer
+}
+
+/// A small button with only an icon and no frame, for use under a message.
+pub fn tiny_button(ui: &mut Ui, icon: char, tip: &str) -> Response {
+    let c = colors(ui);
+    let response = ui.scope(|ui| {
+        ui.spacing_mut().button_padding = vec2(0.0, 0.0);
+        let picture = symbol(icon, 12.0).color(c.muted);
+        ui.add(
+            Button::new(picture)
+                .fill(Color32::TRANSPARENT)
+                .stroke(Stroke::NONE)
+                .corner_radius(8)
+                .min_size(vec2(24.0, 24.0)),
+        )
+    });
+    let response = response.inner;
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
+    response.on_hover_text(tip)
 }
 
 /// A round button with only an icon. `tip` says what it does, also to screen readers.

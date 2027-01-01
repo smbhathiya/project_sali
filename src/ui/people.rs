@@ -1,6 +1,6 @@
 //! The People tab: encrypted chat and files between people on the same network.
 
-use super::chat::message_bubble;
+use super::chat::{Foot, message_bubble};
 use super::files::{self, Act};
 use super::profile::{self, Editor};
 use super::theme::{self, card, icon, muted, strong};
@@ -28,6 +28,8 @@ pub struct People {
     /// Who gets the files, when several people do.
     ticked: Vec<Key>,
     safety: bool,
+    /// You pressed Clear, and haven't confirmed it yet.
+    clearing: bool,
     problem: Option<String>,
 }
 
@@ -36,6 +38,7 @@ enum Pressed {
     Open(To),
     Back,
     Safety,
+    Clear,
     Checked(Key, bool),
     Blocked(Key, bool),
     Retry(To, String),
@@ -67,6 +70,7 @@ impl People {
             picked: Default::default(),
             ticked: vec![],
             safety: false,
+            clearing: false,
             problem: None,
         }
     }
@@ -128,6 +132,7 @@ impl People {
     pub fn go_to(&mut self, to: To) {
         self.open = Some(to);
         self.safety = false;
+        self.clearing = false;
         self.problem = None;
         self.input.clear();
         self.files.clear();
@@ -188,7 +193,8 @@ impl People {
             Some(Pressed::Open(to)) => self.go_to(to),
             Some(Pressed::Back) if self.safety => self.safety = false,
             Some(Pressed::Back) => self.open = None,
-            Some(Pressed::Safety) => self.safety = true,
+            Some(Pressed::Safety) => (self.safety, self.clearing) = (true, false),
+            Some(Pressed::Clear) => self.clearing = true,
             Some(Pressed::Checked(key, on)) => lan.set_checked(key, on),
             Some(Pressed::Blocked(key, on)) => lan.set_blocked(key, on),
             Some(Pressed::Retry(to, id)) => lan.retry(to, &id),
@@ -374,6 +380,14 @@ impl People {
             lan.read(|s| safety(ui, s, key, pressed));
             return;
         }
+        if self.clearing {
+            let detail = "This deletes the messages from your PC only. Files you received stay, and files that aren't finished stop. It can't be undone.";
+            let answer = theme::sure(ui, "Clear this chat?", detail, "Clear chat");
+            if answer == Some(true) {
+                lan.clear(to);
+            }
+            self.clearing = answer.is_none();
+        }
         let staged = (self.files.len() as f32 * 36.0).min(118.0);
         let height = (ui.available_height() - 62.0 - staged).max(90.0);
         ScrollArea::vertical()
@@ -416,7 +430,7 @@ impl People {
         Frame::new()
             .fill(c.card)
             .stroke(Stroke::new(1.0, c.line))
-            .corner_radius(13)
+            .corner_radius(18)
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 self.chosen(ui);
@@ -637,6 +651,16 @@ fn header(ui: &mut Ui, s: &State, to: To, safety: bool, pressed: &mut Option<Pre
             {
                 *pressed = Some(Pressed::Safety);
             }
+            let chat = match to {
+                To::Everyone => Some(&s.everyone),
+                To::Person(key) => s.person(key).map(|p| &p.chat),
+            };
+            if !safety
+                && chat.is_some_and(|c| !c.messages.is_empty())
+                && theme::icon_button(ui, icon::DELETE, "Clear chat").clicked()
+            {
+                *pressed = Some(Pressed::Clear);
+            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.scope(|ui| {
                     ui.set_max_width(ui.available_width() - 60.0);
@@ -690,48 +714,72 @@ fn messages(ui: &mut Ui, lan: &Lan, s: &State, chat: &Chat, to: To, pressed: &mu
             To::Person(_) => "No messages yet. Only the two of you can read this chat.",
         }));
     }
-    let today = crate::clock::local_time();
+    let today = crate::clock::day_of(&crate::clock::local_time());
     let mut act_on = None;
-    let mut bubble = |ui: &mut Ui, m: &Message, mine: bool| match &m.file {
-        None => message_bubble(ui, mine, &m.text),
-        Some(file) => {
-            if let Some(act) = files::show(ui, lan, m, file, to, &m.name) {
-                act_on = Some(act);
-            }
+    let mut before: Option<&Message> = None;
+    let mut all = chat.messages.iter().peekable();
+    while let Some(m) = all.next() {
+        let together =
+            |other: &Message| other.from == m.from && other.when.get(..10) == m.when.get(..10);
+        let first = !before.is_some_and(together);
+        let last = !all.peek().is_some_and(|next| together(next));
+        if before.is_none_or(|b| b.when.get(..10) != m.when.get(..10)) {
+            day(ui, &m.when, today);
         }
-    };
-    for m in &chat.messages {
-        let when = time(&m.when, &today);
-        if let Some(key) = m.from {
-            if to == To::Everyone {
-                let same = s.person(key).is_some_and(|p| unsure(s, p));
-                let name = if same {
-                    mark(&m.name, key)
-                } else {
-                    m.name.clone()
-                };
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    if let Some(p) = s.person(key) {
-                        let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::empty());
-                        profile::face(ui, rect.center(), 10.0, &p.name, key, &p.look);
-                    }
-                    ui.label(strong(name).size(12.5));
-                });
-            }
-            bubble(ui, m, false);
-            ui.label(muted(when));
-        } else {
-            bubble(ui, m, true);
-            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                ui.label(muted(format!("{}  {when}", delivery(m, to))));
-                let failed = m.waiting.is_empty() && !m.missing.is_empty();
-                if failed && theme::subtle_button(ui, icon::REFRESH, "Send again").clicked() {
-                    *pressed = Some(Pressed::Retry(to, m.id.clone()));
-                }
+        before = Some(m);
+        let foot = foot(m, to);
+        let person = m.from.filter(|_| to == To::Everyone);
+        if let (Some(key), true) = (person, first) {
+            let same = s.person(key).is_some_and(|p| unsure(s, p));
+            let name = if same {
+                mark(&m.name, key)
+            } else {
+                m.name.clone()
+            };
+            ui.horizontal(|ui| {
+                ui.add_space(34.0);
+                ui.label(strong(name).size(12.5));
             });
         }
-        ui.add_space(6.0);
+        let mut draw = |ui: &mut Ui| match &m.file {
+            None => message_bubble(ui, m.from.is_none(), last, &m.text, Some(&foot)),
+            Some(file) => {
+                if let Some(act) = files::show(ui, lan, m, file, to, &m.name) {
+                    act_on = Some(act);
+                }
+                let side = if m.from.is_none() {
+                    Align::Max
+                } else {
+                    Align::Min
+                };
+                ui.with_layout(Layout::top_down(side), |ui| {
+                    ui.label(muted(format!("{} {}", foot.text, foot.about)));
+                });
+                ui.add_space(6.0);
+            }
+        };
+        let Some(key) = person else {
+            draw(ui);
+            let failed = m.from.is_none() && m.waiting.is_empty() && !m.missing.is_empty();
+            if failed {
+                ui.with_layout(Layout::top_down(Align::Max), |ui| {
+                    let again = format!("{}. Send again", delivery(m, to));
+                    if theme::subtle_button(ui, icon::REFRESH, &again).clicked() {
+                        *pressed = Some(Pressed::Retry(to, m.id.clone()));
+                    }
+                });
+                ui.add_space(6.0);
+            }
+            continue;
+        };
+        // In the group chat, the writer's picture stands beside their last message.
+        let space = ui.available_rect_before_wrap();
+        let inside = egui::Rect::from_min_max(space.min + vec2(34.0, 0.0), space.max);
+        let drawn = ui.scope_builder(egui::UiBuilder::new().max_rect(inside), |ui| draw(ui));
+        if let (Some(p), true) = (s.person(key), last) {
+            let at = pos2(space.left() + 13.0, drawn.response.rect.bottom() - 20.0);
+            profile::face(ui, at, 12.0, &p.name, key, &p.look);
+        }
     }
     if let Some(act) = act_on {
         *pressed = Some(Pressed::File(to, act));
@@ -756,12 +804,38 @@ fn delivery(m: &Message, to: To) -> String {
     }
 }
 
-/// Today's messages show only the time.
-fn time<'a>(when: &'a str, now: &str) -> &'a str {
-    match when.split_once(' ') {
-        Some((day, time)) if now.starts_with(day) => time,
-        _ => when,
+/// The time, and for your own messages what became of them.
+fn foot(m: &Message, to: To) -> Foot {
+    let time = m.when.split_once(' ').map_or("", |(_, time)| time);
+    let reached = m.sent_to.saturating_sub(m.missing.len());
+    let (text, icon) = match (m.from, m.waiting.is_empty(), m.missing.is_empty()) {
+        (Some(_), ..) => {
+            return Foot {
+                text: time.into(),
+                icon: None,
+                about: String::new(),
+            };
+        }
+        (_, false, _) => (time.into(), icon::CLOCK),
+        (_, _, true) => (time.into(), icon::CHECK),
+        _ if reached > 0 => (format!("{reached} of {}  {time}", m.sent_to), icon::CHECK),
+        _ => (time.into(), icon::WARNING),
+    };
+    Foot {
+        text,
+        icon: Some(icon),
+        about: delivery(m, to),
     }
+}
+
+/// A line between two days.
+fn day(ui: &mut Ui, when: &str, today: Option<i64>) {
+    let text = match (crate::clock::day_of(when), today) {
+        (Some(day), Some(today)) => crate::clock::day_label(day, today),
+        _ => when.into(),
+    };
+    ui.vertical_centered(|ui| theme::badge(ui, text));
+    ui.add_space(4.0);
 }
 
 #[cfg(test)]
@@ -771,8 +845,6 @@ mod tests {
     #[test]
     fn times_and_delivery_read_well() {
         let now = "2027-01-02 10:00";
-        assert_eq!(time("2027-01-02 09:05", now), "09:05");
-        assert_eq!(time("2027-01-01 09:05", now), "2027-01-01 09:05");
         let key = Key::try_from(&[1u8; 32][..]).unwrap();
         let mut m = Message {
             id: String::new(),
@@ -788,8 +860,10 @@ mod tests {
         assert_eq!(delivery(&m, To::Everyone), "Sending…");
         m.missing = std::mem::take(&mut m.waiting);
         assert_eq!(delivery(&m, To::Everyone), "Delivered to 2 of 3");
+        assert_eq!(foot(&m, To::Everyone).text, "2 of 3  10:00");
         assert_eq!(delivery(&m, To::Person(key)), "Not delivered");
         m.missing.clear();
         assert_eq!(delivery(&m, To::Person(key)), "Delivered");
+        assert_eq!(foot(&m, To::Person(key)).text, "10:00");
     }
 }

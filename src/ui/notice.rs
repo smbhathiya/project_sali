@@ -1,21 +1,23 @@
-//! Pop-up notifications: a small piece of the same glass in the corner of the screen.
+//! Pop-up notifications: a small piece of the same glass, which hangs below the pill like the panel.
+//! Without the pill, or while the panel is open, it is in the corner of the screen.
 //! A reminder stays until you answer it. Anything else leaves by itself.
 
 use super::glass::Glass;
 use super::theme::{self, icon, strong};
+use super::{TAIL, below_or_above};
 use crate::clock;
 use crate::format::bytes;
 use crate::lan::To;
 use crate::monitor::{Snapshot, percent};
 use crate::notes::Note;
 use eframe::egui::{
-    self, Align, CentralPanel, Context, Frame, Label, Layout, Margin, Rect, Ui, ViewportBuilder, ViewportId, pos2, vec2,
+    self, Align, CentralPanel, Context, Frame, Label, Layout, Margin, Rect, Ui, ViewportBuilder,
+    ViewportId, pos2, vec2,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
 
 const WIDTH: f32 = 364.0;
-const MARGIN: f32 = 12.0;
 /// How long news stays, in seconds.
 const STAY: f32 = 9.0;
 
@@ -98,6 +100,7 @@ impl Notices {
         ctx: &Context,
         glass: &Glass,
         screen: Rect,
+        pill: Option<Rect>,
         due: &[&Note],
         now: i64,
     ) -> Outcome {
@@ -117,10 +120,17 @@ impl Notices {
             return out;
         }
         let waiting = due.len() + self.news.len() - 1;
-        let at = pos2(screen.right() - WIDTH, screen.top());
+        let size = vec2(WIDTH, self.height);
+        let (at, tail) = match pill {
+            Some(pill) => {
+                let (at, tail) = below_or_above(pill, size, screen);
+                (at, Some(tail))
+            }
+            None => (pos2(screen.right() - WIDTH, screen.top()), None),
+        };
         let builder = ViewportBuilder::default()
             .with_title("Sali notification")
-            .with_inner_size(vec2(WIDTH, self.height))
+            .with_inner_size(size)
             .with_position(at)
             .with_decorations(false)
             .with_transparent(true)
@@ -130,8 +140,8 @@ impl Notices {
             .with_active(false)
             .with_always_on_top();
         ctx.show_viewport_immediate(ViewportId::from_hash_of("notice"), builder, |ui, _| {
-            glass.paint(ui, MARGIN, None, 0.0);
-            let frame = Frame::new().inner_margin(Margin::symmetric(28, 24));
+            glass.paint(ui, TAIL, tail.map(|t| t.ends(ui.max_rect())), 0.0);
+            let frame = Frame::new().inner_margin(Margin::symmetric(30, 27));
             let used = CentralPanel::default().frame(frame).show(ui, |ui| {
                 let (pressed, dismissed) = match due.first() {
                     Some(note) => (reminder(ui, note, now), false),
@@ -145,7 +155,7 @@ impl Notices {
                 (end - ui.max_rect().top(), dismissed)
             });
             let (height, dismissed) = used.inner;
-            let height = (height + 48.0).ceil();
+            let height = (height + 54.0).ceil();
             if (height - self.height).abs() > 1.0 {
                 self.height = height;
                 out.reshaped = true;
@@ -220,7 +230,11 @@ fn news(ui: &mut Ui, news: &News) -> (Option<Pressed>, bool) {
         });
     });
     body(ui, &news.text);
-    let open = theme::filled(ui, icon::NEXT, "Open", true).clicked();
+    let (picture, name) = match news.target {
+        Target::Chat(_) => (icon::CHAT, "Reply"),
+        _ => (icon::NEXT, "Open"),
+    };
+    let open = theme::filled(ui, picture, name, true).clicked();
     (open.then_some(Pressed::Open(news.target)), dismissed)
 }
 

@@ -15,3 +15,6 @@ Sali is a small desktop companion for Windows.
 ## New in this version
 
 - Connect Claude without typing commands: press **Install** in the Claude tab, then sign in. You need a paid Claude plan or an Anthropic Console account.
+- Talk to Sali: press the microphone in the Claude tab, and she answers aloud. Your voice stays on your PC.
+- Clear a chat, with Claude or with people.
+- Chats are easier to read, and new messages drop down below the pill.

@@ -65,6 +65,9 @@ pub struct Alerts {
     pub messages: bool,
     pub warnings: bool,
     pub sound: bool,
+    /// Sali reads every answer from Claude aloud, not only answers to spoken questions.
+    #[serde(default)]
+    pub aloud: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -93,6 +96,7 @@ impl Notes {
                     messages: true,
                     warnings: true,
                     sound: true,
+                    aloud: false,
                 },
             },
         };

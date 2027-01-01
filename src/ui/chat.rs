@@ -4,13 +4,18 @@ use super::theme::{self, icon, muted, strong};
 use crate::bridge::Bridge;
 use crate::claude::{self, Connection, Event, Running};
 use crate::tools::Approvals;
+use crate::voice::{self, Heard, Listening, Speaker};
 use eframe::egui::{
-    Align, Atom, Button, Context, Frame, Key, Label, Layout, Margin, OpenUrl, RichText, ScrollArea,
-    Spinner, Stroke, TextEdit, Ui, vec2,
+    Align, Align2, Atom, Button, Context, CornerRadius, Frame, Key, Label, Layout, Margin, OpenUrl,
+    RichText, Role, ScrollArea, Sense, Spinner, Stroke, TextEdit, TextStyle, Ui, WidgetInfo, vec2,
 };
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Sali stops listening when nobody has said anything for this long.
+const SILENCE: Duration = Duration::from_secs(12);
 
 #[derive(PartialEq)]
 enum From {
@@ -31,10 +36,32 @@ pub struct Chat {
     running: Option<(Running, Receiver<Event>)>,
     stopped: bool,
     last_text: f64,
+    /// You pressed Clear, and haven't confirmed it yet.
+    clearing: bool,
+    speaker: Speaker,
+    /// Read every answer aloud, from the settings.
+    pub aloud: bool,
+    /// Read this answer aloud.
+    answer_aloud: bool,
+    /// The end of the answer, until its sentence is complete.
+    unsaid: String,
+    ear: Option<Ear>,
+    /// The message in the box was spoken.
+    spoken: bool,
+    trouble: Option<String>,
+}
+
+/// The microphone is on.
+struct Ear {
+    listening: Listening,
+    /// What was in the box before, with the words that are certain.
+    text: String,
+    last: Instant,
 }
 
 impl Chat {
     pub fn new(ctx: &Context, bridge: Bridge, helper: PathBuf, approvals: Approvals) -> Self {
+        let wake = ctx.clone();
         let chat = Self {
             bridge,
             helper,
@@ -46,6 +73,14 @@ impl Chat {
             running: None,
             stopped: false,
             last_text: f64::NEG_INFINITY,
+            clearing: false,
+            speaker: Speaker::new(move || wake.request_repaint()),
+            aloud: false,
+            answer_aloud: false,
+            unsaid: String::new(),
+            ear: None,
+            spoken: false,
+            trouble: None,
         };
         chat.check(ctx, false);
         chat
@@ -69,10 +104,80 @@ impl Chat {
     }
 
     pub fn talking(&self, now: f64) -> bool {
-        now - self.last_text < 1.2
+        now - self.last_text < 1.2 || self.speaker.busy()
+    }
+
+    fn start_listening(&mut self, ctx: &Context) {
+        self.speaker.hush();
+        self.trouble = None;
+        let ctx = ctx.clone();
+        self.ear = Some(Ear {
+            listening: voice::listen(move || ctx.request_repaint()),
+            text: self.input.clone(),
+            last: Instant::now(),
+        });
+    }
+
+    /// Turns the microphone off. The words so far stay in the box.
+    pub fn stop_listening(&mut self) {
+        self.ear = None;
+    }
+
+    fn hear(&mut self) {
+        let Some(ear) = &mut self.ear else { return };
+        let mut ended = false;
+        while let Ok(heard) = ear.listening.heard.try_recv() {
+            ear.last = Instant::now();
+            match heard {
+                Heard::Maybe(text) => self.input = joined(&ear.text, &text),
+                Heard::Sure(text) => {
+                    ear.text = joined(&ear.text, &text);
+                    self.input.clone_from(&ear.text);
+                }
+                Heard::Ended(problem) => {
+                    self.trouble = problem;
+                    ended = true;
+                    continue;
+                }
+            }
+            self.spoken = true;
+        }
+        if !ended && ear.last.elapsed() > SILENCE {
+            if !self.spoken {
+                self.trouble =
+                    Some("I didn't hear anything. Check that your microphone is on.".into());
+            }
+            ended = true;
+        }
+        if ended {
+            self.ear = None;
+        }
+    }
+
+    fn say(&mut self, more: &str) {
+        if self.answer_aloud {
+            self.unsaid.push_str(more);
+            if let Some(text) = voice::finished(&mut self.unsaid) {
+                self.speaker.say(&text);
+            }
+        }
+    }
+
+    fn say_rest(&mut self) {
+        let rest = std::mem::take(&mut self.unsaid);
+        self.speaker.say(&rest);
+    }
+
+    fn clear(&mut self) {
+        self.messages.clear();
+        self.session = None;
+        self.clearing = false;
+        self.unsaid.clear();
+        self.speaker.hush();
     }
 
     pub fn poll(&mut self, now: f64) {
+        self.hear();
         let Some((_, events)) = &self.running else {
             return;
         };
@@ -80,9 +185,13 @@ impl Chat {
         for event in events {
             match event {
                 Event::Session(id) => self.session = Some(id),
-                Event::Break => self.messages.push((From::Sali, String::new())),
+                Event::Break => {
+                    self.say_rest();
+                    self.messages.push((From::Sali, String::new()));
+                }
                 Event::Text(text) => {
                     self.last_text = now;
+                    self.say(&text);
                     match self.messages.last_mut() {
                         Some((From::Sali, last)) => last.push_str(&text),
                         _ => self.messages.push((From::Sali, text)),
@@ -92,6 +201,7 @@ impl Chat {
                 Event::Done(problem) => {
                     self.running = None;
                     self.approvals.close();
+                    self.say_rest();
                     if self.stopped {
                         self.messages.push((From::Note, "Stopped".into()));
                     } else if let Some(problem) = problem {
@@ -115,6 +225,11 @@ impl Chat {
     fn send(&mut self, ctx: &Context, text: String) {
         self.messages.push((From::You, text.clone()));
         self.stopped = false;
+        self.stop_listening();
+        self.speaker.hush();
+        self.unsaid.clear();
+        self.trouble = None;
+        self.answer_aloud = self.aloud || std::mem::take(&mut self.spoken);
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         self.approvals.open();
@@ -179,7 +294,9 @@ impl Chat {
                 theme::says_status(ui, c.warn, says);
                 theme::card(ui, |ui| {
                     ui.label(text);
-                    ui.label(muted("The download is over 300 MB. Monitor and Clean work without it."));
+                    ui.label(muted(
+                        "The download is over 300 MB. Monitor and Clean work without it.",
+                    ));
                     ui.add_space(6.0);
                     ui.horizontal_wrapped(|ui| {
                         if theme::filled(ui, icon::DOWNLOAD, button, true).clicked() {
@@ -214,7 +331,22 @@ impl Chat {
 
     fn conversation(&mut self, ui: &mut Ui) {
         let c = theme::colors(ui);
-        let height = (ui.available_height() - 88.0).max(90.0);
+        if self.clearing {
+            let detail = "This deletes the conversation you see here. It can't be undone.";
+            match theme::sure(ui, "Clear this chat?", detail, "Clear chat") {
+                Some(true) => self.clear(),
+                Some(false) => self.clearing = false,
+                None => {}
+            }
+        }
+        let listening = self.ear.is_some();
+        let note = if listening || self.trouble.is_some() {
+            40.0
+        } else {
+            0.0
+        };
+        let height = (ui.available_height() - 92.0 - note).max(90.0);
+        let mut read_aloud = None;
         ScrollArea::vertical()
             .id_salt("chat")
             .max_height(height)
@@ -225,7 +357,8 @@ impl Chat {
                 if self.messages.is_empty() {
                     self.welcome(ui);
                 }
-                for (from, text) in &self.messages {
+                let speaking = self.speaker.busy();
+                for (i, (from, text)) in self.messages.iter().enumerate() {
                     match from {
                         _ if text.is_empty() => {}
                         From::Note => {
@@ -243,7 +376,29 @@ impl Chat {
                                 });
                             ui.add_space(4.0);
                         }
-                        _ => message_bubble(ui, *from == From::You, text),
+                        From::You => message_bubble(ui, true, true, text, None),
+                        From::Sali => {
+                            let next = self.messages[i + 1..].iter().find(|(_, t)| !t.is_empty());
+                            let last = next.is_none_or(|(from, _)| *from != From::Sali);
+                            message_bubble(ui, false, last, text, None);
+                            if next.is_some() || self.thinking() {
+                                continue;
+                            }
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                if theme::tiny_button(ui, icon::COPY, "Copy").clicked() {
+                                    ui.ctx().copy_text(text.clone());
+                                }
+                                let (picture, tip) = if speaking {
+                                    (icon::STOP, "Stop reading")
+                                } else {
+                                    (icon::SPEAKER, "Read aloud")
+                                };
+                                if theme::tiny_button(ui, picture, tip).clicked() {
+                                    read_aloud = Some(text.clone());
+                                }
+                            });
+                        }
                     }
                 }
                 if self.thinking() {
@@ -254,32 +409,63 @@ impl Chat {
                 }
             });
 
+        if let Some(text) = read_aloud {
+            let speaking = self.speaker.busy();
+            self.speaker.hush();
+            if !speaking {
+                self.speaker.say(&text);
+            }
+        }
+
         ui.add_space(6.0);
+        if let Some(trouble) = &self.trouble {
+            theme::icon_line(ui, icon::WARNING, c.warn, muted(trouble));
+        } else if listening {
+            let text = muted("I'm listening. Your voice stays on this PC.");
+            theme::icon_line(ui, icon::MIC, c.accent, text);
+        }
+        let line = if listening {
+            Stroke::new(1.6, c.accent)
+        } else {
+            Stroke::new(1.0, c.line)
+        };
         Frame::new()
             .fill(c.card)
-            .stroke(Stroke::new(1.0, c.line))
-            .corner_radius(13)
+            .stroke(line)
+            .corner_radius(18)
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
+                let hint = if listening {
+                    "Speak now…"
+                } else {
+                    "Ask Sali anything about your PC…"
+                };
                 let input = ui.add(
                     TextEdit::singleline(&mut self.input)
-                        .hint_text("Ask Sali anything about your PC…")
+                        .hint_text(hint)
                         .frame(Frame::NONE)
                         .margin(Margin::symmetric(4, 4))
                         .desired_width(f32::INFINITY),
                 );
+                if input.changed() {
+                    // Typing takes over from speaking.
+                    self.stop_listening();
+                }
                 let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 ui.horizontal(|ui| {
-                    if !self.messages.is_empty() && !self.thinking() {
-                        if theme::subtle_button(ui, icon::ADD, "New chat").clicked() {
-                            self.messages.clear();
-                            self.session = None;
-                        }
+                    if !self.messages.is_empty()
+                        && !self.thinking()
+                        && theme::subtle_button(ui, icon::DELETE, "Clear chat").clicked()
+                    {
+                        self.clearing = true;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.thinking() {
                             if theme::subtle_button(ui, icon::STOP, "Stop").clicked() {
                                 self.stopped = true;
+                                self.speaker.hush();
+                                self.answer_aloud = false;
+                                self.unsaid.clear();
                                 self.approvals.close();
                                 if let Some((running, _)) = &self.running {
                                     running.stop();
@@ -293,6 +479,13 @@ impl Chat {
                                 self.input.clear();
                                 self.send(ui.ctx(), text);
                                 input.request_focus();
+                            }
+                            if listening {
+                                if theme::subtle_button(ui, icon::STOP, "Done").clicked() {
+                                    self.stop_listening();
+                                }
+                            } else if theme::icon_button(ui, icon::MIC, "Speak").clicked() {
+                                self.start_listening(ui.ctx());
                             }
                         }
                     });
@@ -338,38 +531,107 @@ fn describe(tool: &str) -> &'static str {
     }
 }
 
-pub(super) fn message_bubble(ui: &mut Ui, mine: bool, text: &str) {
+/// A small line inside a bubble: the time, and what became of the message.
+pub(super) struct Foot {
+    pub text: String,
+    pub icon: Option<char>,
+    /// In words, for the mouse pointer and screen readers.
+    pub about: String,
+}
+
+/// One message. Messages of the same person in a row belong together, and only the last one has
+/// the pointed corner.
+pub(super) fn message_bubble(ui: &mut Ui, mine: bool, last: bool, text: &str, foot: Option<&Foot>) {
+    const WIDEST: f32 = 262.0;
     let c = theme::colors(ui);
-    if !mine {
-        Frame::new()
-            .fill(c.card)
-            .stroke(Stroke::new(1.0, c.line))
-            .corner_radius(13)
-            .inner_margin(Margin::symmetric(12, 9))
-            .show(ui, |ui| {
-                ui.set_max_width(ui.available_width() - 24.0);
-                ui.add(
-                    Label::new(RichText::new(text).color(c.ink))
-                        .wrap()
-                        .selectable(true),
-                );
-            });
-        ui.add_space(6.0);
-        return;
+    let (fill, ink, quiet) = if mine {
+        (c.accent, c.accent_ink, c.accent_ink.gamma_multiply(0.8))
+    } else {
+        (c.card, c.ink, c.muted)
+    };
+    let mut corners = CornerRadius::same(16);
+    if last && mine {
+        corners.se = 4;
+    } else if last {
+        corners.sw = 4;
     }
-    ui.with_layout(Layout::top_down(Align::Max), |ui| {
-        ui.set_max_width(ui.available_width() - 8.0);
+    let side = if mine { Align::Max } else { Align::Min };
+    ui.with_layout(Layout::top_down(side), |ui| {
+        let widest = WIDEST.min(ui.available_width() - 40.0);
+        let font = TextStyle::Body.resolve(ui.style());
+        let words = ui.painter().layout(text.into(), font, ink, widest);
+        let small = TextStyle::Small.resolve(ui.style());
+        let below = foot.map(|f| ui.painter().layout_no_wrap(f.text.clone(), small, quiet));
+        let icon = foot.and_then(|f| f.icon);
+        let extra = if icon.is_some() { 17.0 } else { 0.0 };
+        let needed = below.as_ref().map_or(0.0, |b| b.size().x + extra);
+        let width = words.size().x.max(needed).ceil() + 1.0;
         Frame::new()
-            .fill(c.accent)
-            .corner_radius(13)
-            .inner_margin(Margin::symmetric(12, 9))
+            .fill(fill)
+            .stroke(if mine {
+                Stroke::NONE
+            } else {
+                Stroke::new(1.0, c.line)
+            })
+            .corner_radius(corners)
+            .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
-                ui.set_max_width(256.0);
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 2.0;
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    let msg = RichText::new(text).color(c.accent_ink);
-                    ui.add(Label::new(msg).wrap().selectable(true));
+                    ui.add(
+                        Label::new(RichText::new(text).color(ink))
+                            .wrap()
+                            .selectable(true),
+                    );
                 });
+                let (Some(below), Some(foot)) = (below, foot) else {
+                    return;
+                };
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(width, below.size().y), Sense::hover());
+                let p = ui.painter();
+                if let Some(icon) = icon {
+                    let at = rect.right_center();
+                    p.text(
+                        at,
+                        Align2::RIGHT_CENTER,
+                        icon,
+                        theme::icon_font(11.0),
+                        quiet,
+                    );
+                }
+                let at = rect.right_top() - vec2(below.size().x + extra, 0.0);
+                p.galley(at, below, quiet);
+                response.widget_info(|| {
+                    let text = format!("{} {}", foot.text, foot.about);
+                    WidgetInfo::labeled(Role::Label, true, text)
+                });
+                if !foot.about.is_empty() {
+                    response.on_hover_text(&foot.about);
+                }
             });
     });
-    ui.add_space(6.0);
+    ui.add_space(if last { 6.0 } else { 3.0 });
+}
+
+/// Joins what was written before with what was just said.
+fn joined(before: &str, said: &str) -> String {
+    match (before.trim_end(), said.trim()) {
+        ("", said) => said.into(),
+        (before, "") => before.into(),
+        (before, said) => format!("{before} {said}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spoken_words_follow_written_ones() {
+        assert_eq!(joined("", " hello "), "hello");
+        assert_eq!(joined("Say ", "hello"), "Say hello");
+        assert_eq!(joined("Say", ""), "Say");
+    }
 }

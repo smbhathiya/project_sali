@@ -854,6 +854,26 @@ impl Lan {
         }
     }
 
+    /// Deletes a chat from this PC. Received files stay, and unfinished ones stop.
+    pub fn clear(&self, to: To) {
+        let mut gone = vec![];
+        self.change(|s| {
+            if let Some(chat) = s.chat_mut(to) {
+                gone.extend(std::mem::take(&mut chat.messages));
+                chat.unread = 0;
+            }
+        });
+        for m in gone {
+            let Some(file) = m.file else { continue };
+            for who in m.from.into_iter().chain(file.to) {
+                self.stop_file(&m.id, who);
+            }
+            if let Some(from) = m.from {
+                let _ = std::fs::remove_file(self.part(from, &m.id));
+            }
+        }
+    }
+
     pub fn set_checked(&self, key: Key, checked: bool) {
         self.change(|s| {
             if let Some(p) = s.person_mut(key) {

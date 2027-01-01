@@ -338,12 +338,13 @@ impl App {
                 messages: true,
                 warnings: true,
                 sound: true,
+                aloud: false,
             },
         }
     }
 
-    /// Shows reminders and news in the corner of the screen Sali is on.
-    fn notify(&mut self, ctx: &Context, near: Pos2, now: f64) {
+    /// Shows reminders and news below the pill, or in the corner of the screen Sali is on.
+    fn notify(&mut self, ctx: &Context, win: Option<Rect>, now: f64) {
         // Reminders must come even while nothing else makes the app draw.
         ctx.request_repaint_after(Duration::from_secs(5));
         let alerts = self.alerts();
@@ -357,8 +358,12 @@ impl App {
         }
         let minute = clock::now();
         let due = self.notes.as_ref().map_or(vec![], |n| n.due(minute));
-        let area = screen(ctx, near);
-        let out = self.notices.show(ctx, &self.glass, area, &due, minute);
+        let area = screen(ctx, win.map_or(Pos2::ZERO, |w| w.center()));
+        let free = self.shown && !self.panel && self.mode == AvatarMode::Liquid;
+        let pill = win
+            .filter(|_| free)
+            .map(|w| Rect::from_center_size(w.center(), self.liquid.pill_size()));
+        let out = self.notices.show(ctx, &self.glass, area, pill, &due, minute);
         if out.reshaped {
             self.clean_frames = self.clean_frames.max(4);
         }
@@ -545,7 +550,7 @@ impl App {
     fn panel(&mut self, ctx: &Context, anchor: Rect) {
         let scr = screen(ctx, anchor.center());
         let (home, tail_shape) = match self.mode {
-            AvatarMode::Liquid => below_or_above(anchor, scr),
+            AvatarMode::Liquid => below_or_above(anchor, PANEL, scr),
             AvatarMode::Girl => {
                 let pos = beside(anchor, scr);
                 let on_right = anchor.center().x > pos.x;
@@ -702,6 +707,16 @@ impl App {
                 ));
                 notes.set_alerts(alerts);
             });
+            ui.add_space(4.0);
+            theme::card(ui, |ui| {
+                theme::heading(ui, icons::SPEAKER, "Voice");
+                let mut alerts = notes.alerts();
+                ui.checkbox(&mut alerts.aloud, "Read every answer aloud");
+                ui.label(theme::muted(
+                    "Sali always answers aloud when you ask by voice. Press the microphone in the Claude tab to speak.",
+                ));
+                notes.set_alerts(alerts);
+            });
         }
         ui.add_space(4.0);
         if !self.update.waiting() {
@@ -746,6 +761,11 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         while let Ok(command) = self.commands.try_recv() {
             self.run(ctx, command);
+        }
+        self.chat.aloud = self.alerts().aloud;
+        if !self.panel || self.tab != Tab::Claude {
+            // The microphone is only on while you can see that it is.
+            self.chat.stop_listening();
         }
         self.chat.poll(ctx.input(|i| i.time));
         match self.update.poll(ctx) {
@@ -838,7 +858,7 @@ impl eframe::App for App {
             self.panel_new = true;
         }
         self.point_out_messages(ui, now);
-        self.notify(&ctx, win_rect.map_or(Pos2::ZERO, |w| w.center()), now);
+        self.notify(&ctx, win_rect, now);
 
         if self.clean_frames > 0 {
             windows::remove_outlines();
@@ -916,16 +936,16 @@ fn avatar_on_floor(at: Pos2, size: Vec2, screen: Rect) -> Pos2 {
     pos2(at.x.clamp(min_x, max_x), screen.bottom() - size.y)
 }
 
-/// Docks the panel directly below (or above) the Top-Center Liquid Pill.
-fn below_or_above(pill: Rect, screen: Rect) -> (Pos2, Tail) {
-    let x = (pill.center().x - PANEL.x * 0.5)
-        .min(screen.right() - PANEL.x - 8.0)
+/// Docks the panel, or a pop-up, directly below (or above) the Top-Center Liquid Pill.
+fn below_or_above(pill: Rect, size: Vec2, screen: Rect) -> (Pos2, Tail) {
+    let x = (pill.center().x - size.x * 0.5)
+        .min(screen.right() - size.x - 8.0)
         .max(screen.left() + 8.0);
     let below_y = pill.bottom() + 2.0;
-    if below_y + PANEL.y <= screen.bottom() - 4.0 {
+    if below_y + size.y <= screen.bottom() - 4.0 {
         (pos2(x, below_y), Tail::Top(pill.center().x - x))
     } else {
-        let above_y = (pill.top() - PANEL.y - 2.0).max(screen.top() + 4.0);
+        let above_y = (pill.top() - size.y - 2.0).max(screen.top() + 4.0);
         (pos2(x, above_y), Tail::Bottom(pill.center().x - x))
     }
 }
@@ -990,10 +1010,17 @@ mod tests {
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1040.0));
         let home = liquid::Liquid::top_center_home(screen);
         let pill = Rect::from_center_size(home + liquid::SIZE * 0.5, vec2(130.0, 36.0));
-        let (panel_pos, tail) = below_or_above(pill, screen);
+        let (panel_pos, tail) = below_or_above(pill, PANEL, screen);
         let panel_rect = Rect::from_min_size(panel_pos, PANEL);
         assert!(screen.contains_rect(panel_rect));
         assert!(matches!(tail, Tail::Top(_)));
+        let size = vec2(364.0, 140.0);
+        let (at, tail) = below_or_above(pill, size, screen);
+        assert!(matches!(tail, Tail::Top(_)) && at.y >= pill.bottom());
+        assert!((at.x + size.x / 2.0 - pill.center().x).abs() < 1.0);
+        let low = pill.translate(vec2(0.0, 1000.0 - pill.bottom()));
+        let (at, tail) = below_or_above(low, size, screen);
+        assert!(matches!(tail, Tail::Bottom(_)) && at.y + size.y <= low.top());
     }
 
     #[test]

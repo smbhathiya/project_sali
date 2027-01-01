@@ -82,6 +82,17 @@ If you want to give Sali to other people, check Anthropic's terms first: other a
 offer Claude sign-in as their own feature or handle login tokens, and products that run Claude Code
 need to follow its [terms for products](https://code.claude.com/docs/en/legal-and-compliance).
 
+## Talk to Sali
+
+Press the microphone in the Claude tab and speak. The words appear in the box, so you can correct
+them before you press **Send**. Sali reads the answer aloud when you asked by voice. To hear every
+answer, turn on **Read every answer aloud** in Settings.
+
+This uses the speech recognition and voices that come with Windows. They work without the internet,
+and your voice isn't recorded. The microphone turns off when you press **Done** or **Send**, close
+the panel, or say nothing for 12 seconds. Recognition works in the languages Windows has it for,
+such as English. Claude gets the text you send, like any other message.
+
 ## Chat with people on your network
 
 Open the People tab on each PC and press **Turn on**. People appear by themselves. Chat is off until you turn it on. If Windows asks about network access, allow

@@ -150,6 +150,22 @@ fn an_unreached_message_can_be_sent_again_once() {
 }
 
 #[test]
+fn clearing_a_chat_deletes_it_here_only() {
+    let (a, b) = (node("Ann"), node("Bob"));
+    a.sees(&b);
+    let (to_b, to_a) = (To::Person(b.key()), To::Person(a.key()));
+    a.lan.send(to_b, "keep").unwrap();
+    until("it arrives", || b.texts(to_a) == ["keep"]);
+    until("it is delivered", || a.last(to_b).waiting.is_empty());
+    b.lan.clear(to_a);
+    assert!(b.texts(to_a).is_empty());
+    assert_eq!(b.lan.read(State::unread), 0);
+    assert_eq!(a.texts(to_b), ["keep"]);
+    a.lan.send(to_b, "again").unwrap();
+    until("new ones still arrive", || b.texts(to_a) == ["again"]);
+}
+
+#[test]
 fn nobody_can_pretend_to_be_someone_else() {
     let (a, b, liar) = (node("Amal"), node("Bimal"), node("Bimal"));
     // An announcement with Bimal's key, but from the liar's PC.
