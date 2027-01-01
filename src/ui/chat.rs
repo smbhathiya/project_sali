@@ -1,11 +1,12 @@
 //! The Claude tab: connection status and the conversation.
 
-use super::theme::{self, CARD, LINE, card, muted, strong};
+use super::theme::{self, muted, strong};
 use crate::bridge::Bridge;
 use crate::claude::{self, Connection, Event, Running};
 use crate::tools::Approvals;
 use eframe::egui::{
-    Align, Context, Frame, Key, Label, Layout, Margin, OpenUrl, ScrollArea, Spinner, TextEdit, Ui,
+    Align, Context, Frame, Key, Label, Layout, Margin, OpenUrl, RichText, ScrollArea, Spinner,
+    TextEdit, Ui,
 };
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
@@ -133,42 +134,34 @@ impl Chat {
         match connection {
             Connection::Connected => self.conversation(ui),
             Connection::Checking => {
-                card(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(Spinner::new().size(16.0));
-                        ui.label("Checking the Claude connection…");
-                    });
-                    ui.label(muted("If a sign-in window is open, finish there."));
-                });
+                theme::says(ui, "Checking the Claude connection…");
+                ui.add(Spinner::new().size(20.0));
+                ui.label(muted("If a sign-in window is open, finish there."));
             }
             Connection::NotInstalled => {
-                card(ui, |ui| {
-                    ui.label(strong("Claude CLI isn't installed"));
-                    ui.label("Install it, then check again. The other tabs work without it.");
-                    ui.horizontal(|ui| {
-                        if theme::filled(ui, "How to install", true).clicked() {
-                            ui.ctx().open_url(OpenUrl::new_tab(claude::SETUP_PAGE));
-                        }
-                        if ui.button("Check again").clicked() {
-                            self.check(ui.ctx(), false);
-                        }
-                    });
+                theme::says(ui, "Install the Claude CLI to chat with me here.");
+                ui.label("Then check again. Monitor and Clean work without it.");
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if theme::filled(ui, "How to install", true).clicked() {
+                        ui.ctx().open_url(OpenUrl::new_tab(claude::SETUP_PAGE));
+                    }
+                    if ui.button("Check again").clicked() {
+                        self.check(ui.ctx(), false);
+                    }
                 });
             }
             Connection::SignedOut => {
-                card(ui, |ui| {
-                    ui.label(strong("Sign in to Claude"));
-                    ui.label(
-                        "Claude's own sign-in opens in a new window. Sali never sees your login.",
-                    );
-                    ui.horizontal(|ui| {
-                        if theme::filled(ui, "Sign in", true).clicked() {
-                            self.check(ui.ctx(), true);
-                        }
-                        if ui.button("Check again").clicked() {
-                            self.check(ui.ctx(), false);
-                        }
-                    });
+                theme::says(ui, "Sign in to Claude to chat with me here.");
+                ui.label("Claude's own sign-in opens in a new window. Sali never sees your login.");
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if theme::filled(ui, "Sign in", true).clicked() {
+                        self.check(ui.ctx(), true);
+                    }
+                    if ui.button("Check again").clicked() {
+                        self.check(ui.ctx(), false);
+                    }
                 });
             }
         }
@@ -232,10 +225,11 @@ impl Chat {
     }
 
     fn welcome(&mut self, ui: &mut Ui) {
-        ui.label(strong("Connected to Claude"));
-        ui.label(muted(
+        theme::says(ui, "What would you like to know about this PC?");
+        ui.label(theme::quiet(
             "Claude can read this PC's status and app names. It asks you before it deletes or closes anything.",
         ));
+        ui.add_space(4.0);
         for idea in [
             "Why is my PC slow?",
             "What can I safely clean?",
@@ -260,23 +254,26 @@ fn describe(tool: &str) -> &'static str {
     }
 }
 
+/// Your words sit in a black bubble; Sali's are plain text, since the panel is her bubble.
 fn bubble(ui: &mut Ui, mine: bool, text: &str) {
-    let (align, fill) = if mine {
-        (Align::Max, LINE)
-    } else {
-        (Align::Min, CARD)
-    };
-    ui.with_layout(Layout::top_down(align), |ui| {
-        ui.set_max_width(ui.available_width());
+    if !mine {
+        ui.add(Label::new(text).wrap().selectable(true));
+        ui.add_space(6.0);
+        return;
+    }
+    ui.with_layout(Layout::top_down(Align::Max), |ui| {
+        ui.set_max_width(ui.available_width() - 12.0);
         Frame::new()
-            .fill(fill)
-            .corner_radius(10)
-            .inner_margin(Margin::symmetric(11, 8))
+            .fill(theme::colors(ui).ink)
+            .corner_radius(12)
+            .inner_margin(Margin::symmetric(12, 8))
             .show(ui, |ui| {
-                ui.set_max_width(270.0);
+                ui.set_max_width(260.0);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                    let text = RichText::new(text).color(theme::colors(ui).paper);
                     ui.add(Label::new(text).wrap().selectable(true));
                 });
             });
     });
+    ui.add_space(6.0);
 }

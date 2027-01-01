@@ -1,10 +1,10 @@
 //! The Clean tab.
 
-use super::theme::{self, card, muted, strong};
+use super::theme::{self, muted, strong};
 use crate::cleaner::{self, CATEGORIES, Cleaner, Tally};
 use crate::format::bytes;
 use crate::tools::Tools;
-use eframe::egui::{Align, Checkbox, Context, Layout, Spinner, Ui};
+use eframe::egui::{Align, Checkbox, Context, Layout, ScrollArea, Spinner, Ui};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -71,27 +71,41 @@ impl Clean {
             (w.busy, w.sizes.clone(), w.result.clone())
         };
         if let Some(busy) = busy {
-            card(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.add(Spinner::new().size(16.0));
-                    ui.label(busy);
-                })
-            });
+            theme::says(ui, busy);
+            ui.add(Spinner::new().size(20.0));
             return;
         }
         let Some(sizes) = sizes else {
             self.start(ui.ctx(), tools, vec![]);
             return;
         };
-        if let Some(result) = result {
-            card(ui, |ui| ui.label(strong(result)));
-        }
+        let usable = |id| {
+            let size = sizes.get(id).copied().unwrap_or_default();
+            let free = cleaner::category(id).is_some_and(|c| tools.blocked_by(c).is_none());
+            size.files > 0 && free
+        };
+        let found: u64 = CATEGORIES
+            .iter()
+            .filter(|c| usable(c.id))
+            .map(|c| sizes[c.id].bytes)
+            .sum();
+        theme::says(
+            ui,
+            &match result {
+                Some(result) => result,
+                None if found == 0 => "There's nothing to clean right now.".into(),
+                None => format!("You can free up to {}.", bytes(found)),
+            },
+        );
         let mut total = 0;
-        card(ui, |ui| {
+        let list = ScrollArea::vertical()
+            .id_salt("caches")
+            .max_height(ui.available_height() - 48.0);
+        list.auto_shrink(false).show(ui, |ui| {
             for c in &CATEGORIES {
                 let size = sizes.get(c.id).copied().unwrap_or_default();
                 let blocked = tools.blocked_by(c);
-                let usable = size.files > 0 && blocked.is_none();
+                let usable = usable(c.id);
                 if !usable {
                     self.chosen.remove(c.id);
                 }
@@ -112,11 +126,12 @@ impl Clean {
                         total += size.bytes;
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(if size.files == 0 {
-                            "Empty".into()
+                        ui.add_space(12.0);
+                        if size.files == 0 {
+                            ui.label(theme::quiet("Empty"));
                         } else {
-                            bytes(size.bytes)
-                        });
+                            ui.label(bytes(size.bytes));
+                        }
                     });
                 });
                 if size.files > 0 && blocked.is_some() {
@@ -125,7 +140,7 @@ impl Clean {
                 } else {
                     ui.label(muted(c.about));
                 }
-                ui.add_space(4.0);
+                ui.add_space(8.0);
             }
         });
         let ready = !self.chosen.is_empty();

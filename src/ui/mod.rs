@@ -14,17 +14,20 @@ use crate::monitor::{Load, Monitor};
 use crate::tools::{Approvals, Tools};
 use crate::{bridge, windows};
 use eframe::egui::{
-    self, Align, CentralPanel, Context, CornerRadius, Frame, Key, Layout, Margin, Pos2, Rect,
-    ScrollArea, Stroke, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
+    self, Align, CentralPanel, Context, Frame, Key, Layout, Margin, Pos2, Rect, ScrollArea, Shape,
+    Stroke, StrokeKind, ThemePreference, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId,
+    pos2, vec2,
 };
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
-use theme::{BG, LINE, MUTED, TEXT, card, strong};
-use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use theme::strong;
+use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-const PANEL: Vec2 = vec2(380.0, 590.0);
-const GAP: f32 = 6.0;
+/// The panel window: a speech bubble with room for its tail on either side.
+const PANEL: Vec2 = vec2(404.0, 590.0);
+const TAIL: f32 = 16.0;
+const GAP: f32 = 2.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -37,6 +40,7 @@ enum Command {
     Toggle,
     ShowHide,
     Open(Tab),
+    Theme(ThemePreference),
     Quit,
 }
 
@@ -98,10 +102,17 @@ fn tray(ctx: &Context) -> anyhow::Result<(TrayIcon, Receiver<Command>)> {
         ("clean", "Clean"),
         ("claude", "Claude"),
         ("", ""),
+        ("theme", "Theme"),
         ("quit", "Quit"),
     ] {
         if id.is_empty() {
             menu.append(&PredefinedMenuItem::separator())?;
+        } else if id == "theme" {
+            let themes = Submenu::new(text, true);
+            for (_, name) in theme::CHOICES {
+                themes.append(&MenuItem::with_id(name, name, true, None))?;
+            }
+            menu.append(&themes)?;
         } else {
             menu.append(&MenuItem::with_id(id, text, true, None))?;
         }
@@ -114,7 +125,10 @@ fn tray(ctx: &Context) -> anyhow::Result<(TrayIcon, Receiver<Command>)> {
             "monitor" => Command::Open(Tab::Monitor),
             "clean" => Command::Open(Tab::Clean),
             "claude" => Command::Open(Tab::Claude),
-            _ => Command::Quit,
+            id => match theme::CHOICES.iter().find(|(_, name)| *name == id) {
+                Some((choice, _)) => Command::Theme(*choice),
+                None => Command::Quit,
+            },
         };
         let _ = menu_tx.send(command);
         menu_ctx.request_repaint();
@@ -196,6 +210,7 @@ impl App {
             Command::Toggle if self.panel => self.panel = false,
             Command::Toggle => self.open(ctx, self.tab),
             Command::Open(tab) => self.open(ctx, tab),
+            Command::Theme(choice) => theme::choose(ctx, choice),
             Command::Quit => {
                 self.quitting = true;
                 ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
@@ -231,9 +246,13 @@ impl App {
     }
 
     fn panel(&mut self, ctx: &Context, face: Rect) {
+        let at = beside(face, screen(ctx, face.center()));
+        let on_right = face.center().x > at.x;
+        // Level with her mouth when she stands.
+        let mouth = face.bottom() - 330.0 - at.y;
         let builder = ViewportBuilder::default()
             .with_title("Sali panel")
-            .with_position(beside(face, screen(ctx, face.center())))
+            .with_position(at)
             .with_inner_size(PANEL)
             .with_decorations(false)
             .with_transparent(true)
@@ -242,11 +261,8 @@ impl App {
             .with_taskbar(false)
             .with_always_on_top();
         ctx.show_viewport_immediate(ViewportId::from_hash_of("panel"), builder, |ui, _| {
-            let frame = Frame::new()
-                .fill(BG)
-                .stroke(Stroke::new(1.0, LINE))
-                .corner_radius(CornerRadius::same(14))
-                .inner_margin(Margin::same(14));
+            bubble(ui, on_right, mouth);
+            let frame = Frame::new().inner_margin(Margin::symmetric(TAIL as i8 + 18, 18));
             CentralPanel::default()
                 .frame(frame)
                 .show(ui, |ui| self.panel_content(ui));
@@ -262,39 +278,52 @@ impl App {
 
     fn panel_content(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
+            let c = theme::colors(ui);
+            ui.spacing_mut().item_spacing.x = 18.0;
             for (tab, name) in [
                 (Tab::Monitor, "Monitor"),
                 (Tab::Clean, "Clean"),
                 (Tab::Claude, "Claude"),
             ] {
                 let on = self.tab == tab;
-                let text = strong(name).color(if on { TEXT } else { MUTED });
-                if ui.add(egui::Button::new(text).frame(false)).clicked() {
+                let text = strong(name).color(if on { c.ink } else { c.muted });
+                let button = egui::Button::new(text)
+                    .frame(false)
+                    .min_size(vec2(0.0, 28.0));
+                let response = ui.add(button);
+                if on || response.has_focus() {
+                    let y = response.rect.bottom();
+                    let line = Stroke::new(if on { 3.0 } else { 1.0 }, c.ink);
+                    ui.painter().hline(response.rect.x_range(), y, line);
+                }
+                if response.clicked() {
                     self.tab = tab;
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("×").on_hover_text("Close panel").clicked() {
+                let close = egui::Button::new(strong("×").size(20.0))
+                    .frame(false)
+                    .min_size(vec2(28.0, 28.0));
+                if ui.add(close).on_hover_text("Close panel").clicked() {
                     self.panel = false;
                 }
+                ui.spacing_mut().item_spacing.x = 10.0;
+                theme::menu(ui);
             });
         });
-        ui.add_space(4.0);
+        ui.add_space(12.0);
         if let Some(request) = self.tools.approvals.pending() {
             self.question(ui, &request);
         }
         match self.tab {
             Tab::Claude => self.chat.show(ui),
-            tab => {
+            Tab::Clean => self.clean.show(ui, &self.tools),
+            Tab::Monitor => {
                 ScrollArea::vertical()
                     .id_salt("tab")
                     .auto_shrink(false)
                     .show(ui, |ui| {
-                        if tab == Tab::Monitor {
-                            self.device.show(ui, &self.tools.monitor.snapshot());
-                        } else {
-                            self.clean.show(ui, &self.tools);
-                        }
+                        self.device.show(ui, &self.tools.monitor.snapshot())
                     });
             }
         }
@@ -302,8 +331,8 @@ impl App {
 
     /// Claude wants to change something: only these buttons can let it.
     fn question(&self, ui: &mut Ui, request: &crate::tools::Request) {
-        card(ui, |ui| {
-            ui.label(strong(&request.title));
+        theme::urgent(ui, |ui| {
+            ui.label(strong(&request.title).size(17.0));
             ui.label(&request.detail);
             ui.horizontal(|ui| {
                 if theme::filled(ui, "Allow", true).clicked() {
@@ -314,6 +343,7 @@ impl App {
                 }
             });
         });
+        ui.add_space(10.0);
     }
 }
 
@@ -370,6 +400,34 @@ impl eframe::App for App {
             self.panel_new = true;
         }
     }
+}
+
+/// The panel's background: a speech bubble whose tail points at Sali's mouth.
+fn bubble(ui: &Ui, on_right: bool, mouth: f32) {
+    let window = ui.max_rect();
+    let rect = window.shrink2(vec2(TAIL, 2.0));
+    let p = ui.painter();
+    let c = theme::colors(ui);
+    let ink = Stroke::new(2.0, c.ink);
+    p.rect(rect, 18, c.paper, ink, StrokeKind::Inside);
+    let (edge, tip, inwards) = if on_right {
+        (rect.right(), window.right() - 1.0, -3.0)
+    } else {
+        (rect.left(), window.left() + 1.0, 3.0)
+    };
+    let y = window.top() + mouth.clamp(44.0, window.height() - 60.0);
+    let (top, point, bottom) = (
+        pos2(edge, y - 11.0),
+        pos2(tip, y + 4.0),
+        pos2(edge, y + 11.0),
+    );
+    let inside = [
+        pos2(edge + inwards, y + 11.0),
+        pos2(edge + inwards, y - 11.0),
+    ];
+    let fill = vec![top, point, bottom, inside[0], inside[1]];
+    p.add(Shape::convex_polygon(fill, c.paper, Stroke::NONE));
+    p.add(Shape::line(vec![top, point, bottom], ink));
 }
 
 /// The usable part of the screen that holds this point, in egui points.

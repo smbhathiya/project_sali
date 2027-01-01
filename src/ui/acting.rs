@@ -158,7 +158,7 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
             r.lean = side * 0.05;
             r.tilt = -side * 0.13;
             r.stretch = 1.0 - 0.055 * (beat * 2.0).cos().max(0.0) + 0.02;
-            r.lift = 30.0 * (beat * 2.0 + PI).cos().max(0.0);
+            r.lift = 30.0 * (beat * 2.0 + PI).cos().max(0.0) * (1.0 - smooth((t - 6.8) / 0.7));
             r.look = [side * 0.7, 0.0];
             r.turn = TAU * smooth((t - 3.2) / 1.1);
         }
