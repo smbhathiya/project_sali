@@ -12,6 +12,7 @@ path = "src/main.rs"
 anyhow = "1"
 eframe = { version = "0.37.0", features = ["glow"] }
 getrandom = "0.4"
+image = { version = "0.25", default-features = false, features = ["png"] }
 serde_json = "1"
 sysinfo = "0.40"
 tray-icon = "0.29"
@@ -21,4 +22,5 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 tempfile = "3"
 
 [build-dependencies]
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
 winresource = "0.1"

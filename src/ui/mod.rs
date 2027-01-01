@@ -12,7 +12,7 @@ pub use acting::Action;
 
 use crate::monitor::{Load, Monitor};
 use crate::tools::{Approvals, Tools};
-use crate::{bridge, icon, windows};
+use crate::{bridge, windows};
 use eframe::egui::{
     self, Align, CentralPanel, Context, CornerRadius, Frame, Key, Layout, Margin, Pos2, Rect,
     ScrollArea, Stroke, Ui, Vec2, ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
@@ -57,11 +57,20 @@ pub struct App {
     quitting: bool,
 }
 
+/// Sali's face as RGBA pixels, for icons.
+fn face(size: u32) -> (Vec<u8>, u32, u32) {
+    let face = image::load_from_memory(include_bytes!("../../assets/face.png"))
+        .expect("the built-in icon is a valid PNG")
+        .resize_exact(size, size, image::imageops::FilterType::Lanczos3);
+    (face.into_rgba8().into_raw(), size, size)
+}
+
 pub fn options() -> eframe::NativeOptions {
+    let (rgba, width, height) = face(64);
     let icon = egui::IconData {
-        rgba: icon::portrait(64),
-        width: 64,
-        height: 64,
+        rgba,
+        width,
+        height,
     };
     eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
@@ -122,9 +131,10 @@ fn tray(ctx: &Context) -> anyhow::Result<(TrayIcon, Receiver<Command>)> {
             click_ctx.request_repaint();
         }
     }));
+    let (rgba, width, height) = face(32);
     let tray = TrayIconBuilder::new()
         .with_tooltip("Sali")
-        .with_icon(tray_icon::Icon::from_rgba(icon::portrait(32), 32, 32)?)
+        .with_icon(tray_icon::Icon::from_rgba(rgba, width, height)?)
         .with_menu(Box::new(menu))
         .with_menu_on_left_click(false)
         .build()?;
@@ -190,6 +200,33 @@ impl App {
                 self.quitting = true;
                 ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
             }
+        }
+    }
+
+    /// Her place is the bottom corner nearest to her. She goes there at the start, and
+    /// slides back when she rests after being dragged away.
+    fn go_home(&mut self, ctx: &Context, face: Rect) {
+        let screen = screen(ctx, face.center());
+        let right = !self.placed || face.center().x > screen.center().x;
+        let x = if right {
+            screen.right() - face.width() + 20.0
+        } else {
+            screen.left() - 20.0
+        };
+        let home = pos2(x, screen.bottom() - face.height());
+        if !self.placed {
+            windows::remove_outlines();
+            self.placed = true;
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(home));
+        } else if self.avatar.at_rest() && !self.panel && face.min.distance(home) > 1.5 {
+            let step = face.min + (home - face.min) * 0.16;
+            let near = face.min.distance(home) < 8.0;
+            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(if near {
+                home
+            } else {
+                step
+            }));
+            ctx.request_repaint();
         }
     }
 
@@ -303,16 +340,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let face = ctx.input(|i| i.viewport().outer_rect);
-        if let (false, Some(face)) = (self.placed, face) {
-            let screen = screen(&ctx, face.center());
-            // Stand on the taskbar, at the right.
-            let at = pos2(
-                screen.right() - face.width() - 8.0,
-                screen.bottom() - face.height(),
-            );
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(at));
-            windows::remove_outlines();
-            self.placed = true;
+        if let (Some(face), false) = (face, ctx.input(|i| i.pointer.any_down())) {
+            self.go_home(&ctx, face);
         }
         let now = ctx.input(|i| i.time);
         if let Some(action) = self.tools.act.lock().unwrap().take() {
@@ -320,6 +349,7 @@ impl eframe::App for App {
         }
         let talking = self.chat.talking(now);
         let mood = acting::Mood {
+            resting: !self.panel,
             thinking: self.chat.thinking() && !talking,
             asking: self.tools.approvals.pending().is_some(),
             talking,
@@ -333,7 +363,8 @@ impl eframe::App for App {
             self.panel = !self.panel;
         }
         if let (true, Some(face)) = (self.panel && self.visible, face) {
-            let body = Rect::from_center_size(face.center(), vec2(avatar::BODY.x, face.height()));
+            let body =
+                Rect::from_center_size(face.center(), vec2(self.avatar.body().x, face.height()));
             self.panel(&ctx, body);
         } else {
             self.panel_new = true;

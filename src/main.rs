@@ -4,7 +4,6 @@ mod bridge;
 mod claude;
 mod cleaner;
 mod format;
-mod icon;
 mod monitor;
 mod tools;
 mod ui;
