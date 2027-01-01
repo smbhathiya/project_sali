@@ -1,7 +1,7 @@
 //! Sali on the desktop: natural head-and-eye cursor tracking, instant scared pick-up reaction,
 //! expressive free-fall gravity drop back to the floor, head-pats and low-power rest.
 
-use super::acting::{Action, Mood, Rig, pose};
+use super::acting::{landing_time, Action, Mood, Rig, pose};
 use super::person::{Art, Person};
 use super::theme::{self, bold};
 use crate::windows;
@@ -12,7 +12,9 @@ use eframe::egui::{
 use std::f32::consts::{PI, TAU};
 use std::time::Duration;
 
-pub const SIZE: Vec2 = vec2(240.0, 440.0);
+/// How big she is. Her window and everything around her follow from this.
+const SCALE: f32 = 0.85;
+pub const SIZE: Vec2 = vec2(240.0 * SCALE, 440.0 * SCALE);
 const IDLE: [Action; 5] = [
     Action::LookAround,
     Action::Stretch,
@@ -90,18 +92,20 @@ impl Avatar {
     }
 
     pub fn body(&self) -> Vec2 {
-        match self.rig.art {
-            Art::Sit => vec2(150.0, 248.0),
-            Art::Scared | Art::Fall => vec2(180.0, 396.0),
-            _ => vec2(134.0, 394.0),
-        }
+        SCALE
+            * match self.rig.art {
+                Art::Sit => vec2(162.0, 268.0),
+                Art::Scared | Art::Fall => vec2(190.0, 350.0),
+                _ => vec2(134.0, 394.0),
+            }
     }
 
     pub fn mouth_above_feet(&self) -> f32 {
-        match self.rig.art {
-            Art::Sit => 154.0,
-            _ => 303.0,
-        }
+        SCALE
+            * match self.rig.art {
+                Art::Sit => 167.0,
+                _ => 303.0,
+            }
     }
 
     pub fn in_air(&self) -> bool {
@@ -218,12 +222,12 @@ impl Avatar {
         let rect = ui.max_rect();
         let response = ui.interact(rect, ui.scope_id().with("person"), Sense::click_and_drag());
         let scale = ui.ctx().pixels_per_point();
-        let (now, dt, window, pressed, local_ptr) = ui.input(|i| {
+        let pressed = super::is_held(ui) && ui.input(|i| i.pointer.primary_down());
+        let (now, dt, window, local_ptr) = ui.input(|i| {
             (
                 i.time,
                 i.stable_dt.clamp(0.001, 0.06),
                 i.viewport().outer_rect,
-                i.pointer.primary_down(),
                 i.pointer.interact_pos(),
             )
         });
@@ -262,7 +266,7 @@ impl Avatar {
         self.was_down = any_down;
 
         if !self.carrying {
-            if response.drag_started_by(PointerButton::Primary) {
+            if response.drag_started_by(PointerButton::Primary) && any_down {
                 let (p0, w0, os) = self
                     .press_anchor
                     .unwrap_or((current_ptr, win_min, os_down));
@@ -352,8 +356,7 @@ impl Avatar {
             if self.fall_pos.y >= floor_y {
                 self.fall_pos.y = floor_y;
                 self.falling = false;
-                self.rig.art = Art::Stand;
-                let impact = (self.fall_vel[1] / 850.0).clamp(0.55, 1.30);
+                let impact = (self.fall_vel[1] / 850.0).clamp(0.35, 1.30);
                 self.landed = Some((now, impact));
                 self.hair_vel[1] += 5.5 * impact;
                 self.blink_step = 4;
@@ -365,7 +368,7 @@ impl Avatar {
 
         if let Some((t0, impact)) = self.landed {
             let elapsed = (now - t0) as f32;
-            if elapsed < 1.15 {
+            if elapsed < landing_time(impact) {
                 mood.landing = Some((elapsed, impact));
             } else {
                 self.landed = None;
@@ -552,8 +555,8 @@ impl Avatar {
             self.emote(ui, rect, "♥", now);
         } else if matches!(self.action, Some((Action::Dance, _))) {
             self.emote(ui, rect, "♪", now);
-        } else if mood.landing.is_some_and(|(t, _)| t < 0.75) {
-            self.emote(ui, rect, "✦", now);
+        } else if mood.landing.is_some_and(|(t, _)| t < 1.5) {
+            self.emote(ui, rect, "?!", now);
         }
 
         let settled = self.rig.settled(&goal);
@@ -589,7 +592,7 @@ impl Avatar {
     fn bubble(&self, ui: &Ui, window: Rect, text: &str) {
         let p = ui.painter();
         let c = theme::colors(ui);
-        let at = window.center_bottom() + vec2(-72.0, -self.body().y - 2.0);
+        let at = window.center_bottom() + vec2(-72.0 * SCALE, -self.body().y - 2.0);
         p.circle_filled(at + vec2(14.0, 12.0), 3.5, c.paper);
         p.circle(at, 15.0, c.paper, Stroke::new(1.2, c.accent));
         p.text(
@@ -605,7 +608,7 @@ impl Avatar {
         let p = ui.painter();
         let c = theme::colors(ui);
         let bob = (now as f32 * 5.0).sin() * 4.0;
-        let at = window.center_bottom() + vec2(66.0, -self.body().y + 18.0 + bob);
+        let at = window.center_bottom() + vec2(66.0 * SCALE, -self.body().y + 18.0 + bob);
         p.circle(at, 13.5, c.paper, Stroke::new(1.2, c.line));
         p.text(
             at,
@@ -697,6 +700,8 @@ mod tests {
             .chain((0..95).map(|_| Vec::new()))
             .enumerate()
         {
+            let at = high_spot + [vec2(110.0, 120.0), vec2(110.0, 120.0), vec2(115.0, 70.0), vec2(120.0, 30.0)][i.min(3)];
+            windows::PRETEND.set(Some(((at.x as i32, at.y as i32), (1..4).contains(&i))));
             let mut input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
                 time: Some(1.0 + i as f64 * 0.03),
@@ -716,9 +721,110 @@ mod tests {
             });
             output.textures_delta.clear();
         }
+        windows::PRETEND.set(None);
         assert_eq!(clicked, 0);
         assert!(saw_scared, "dragging up must switch to scared pose");
         assert!(saw_fall, "dropping must switch to falling pose");
         assert!(saw_land, "reaching the floor must play landing bounce");
+    }
+
+    /// A fast drag outruns her window. The window library then says that the mouse left, and
+    /// leaves out that the button was released.
+    #[test]
+    fn she_always_falls_after_a_fast_drag() {
+        lost_release(false);
+    }
+
+    #[test]
+    fn a_quick_flick_does_not_leave_her_hanging() {
+        lost_release(true);
+    }
+
+    fn lost_release(flick: bool) {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx);
+        let mut avatar = Avatar::default();
+        let mut window = pos2(600.0, 500.0);
+        let mut now = 1.0;
+        let mut frame = |avatar: &mut Avatar, mouse: Pos2, down: bool, events: Vec<Event>| {
+            windows::PRETEND.set(Some(((mouse.x as i32, mouse.y as i32), down)));
+            let mut input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+                time: Some(now),
+                events,
+                ..Default::default()
+            };
+            now += 0.02;
+            let root = input.viewports.entry(ViewportId::ROOT).or_default();
+            root.outer_rect = Some(Rect::from_min_size(window, SIZE));
+            let mut output = ctx.run_ui(input, |ui| {
+                avatar.show(ui, Mood::default());
+            });
+            output.textures_delta.clear();
+            for command in &output.viewport_output[&ViewportId::ROOT].commands {
+                if let ViewportCommand::OuterPosition(at) = command {
+                    window = *at;
+                }
+            }
+            window
+        };
+        let local = pos2(120.0, 300.0);
+        let start = window_point(pos2(600.0, 500.0), local);
+        let press = Event::PointerButton {
+            pos: local,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        };
+        frame(&mut avatar, start, false, vec![Event::PointerMoved(local)]);
+        if flick {
+            // She only hears of it when the button is up again.
+            frame(&mut avatar, start, false, vec![press, Event::PointerGone]);
+            for _ in 0..30 {
+                frame(&mut avatar, start + vec2(300.0, 0.0), false, vec![]);
+            }
+            for i in 0..20 {
+                let at = local + vec2(i as f32, 0.0);
+                let mouse = window_point(pos2(600.0, 500.0), at);
+                frame(&mut avatar, mouse, false, vec![Event::PointerMoved(at)]);
+                assert!(!avatar.carrying, "nobody is holding her");
+            }
+            windows::PRETEND.set(None);
+            return;
+        }
+        frame(&mut avatar, start, true, vec![press]);
+        let high = start - vec2(0.0, 400.0);
+        frame(&mut avatar, high, true, vec![Event::PointerGone]);
+        let held = frame(&mut avatar, high, true, vec![]);
+        assert!(avatar.carrying && held.y < 150.0);
+
+        let mut landed = held;
+        for _ in 0..120 {
+            landed = frame(&mut avatar, high, false, vec![]);
+        }
+        assert!(!avatar.in_air() && landed.y > held.y + 100.0);
+
+        // The mouse passes over her again, with no button down.
+        for i in 0..30 {
+            let at = local + vec2(i as f32, 0.0);
+            let mouse = window_point(landed, at);
+            frame(&mut avatar, mouse, false, vec![Event::PointerMoved(at)]);
+            assert!(!avatar.in_air(), "nobody is holding her");
+        }
+        windows::PRETEND.set(None);
+    }
+
+    #[test]
+    fn every_pose_fits_her_window() {
+        let mut avatar = Avatar::default();
+        for art in [Art::Stand, Art::Sit, Art::Back, Art::Scared, Art::Fall] {
+            avatar.rig.art = art;
+            let body = avatar.body();
+            assert!(body.x < SIZE.x && body.y < SIZE.y - 20.0, "{art:?}");
+        }
+    }
+
+    fn window_point(window: Pos2, local: Pos2) -> Pos2 {
+        window + local.to_vec2()
     }
 }

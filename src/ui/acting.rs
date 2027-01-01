@@ -216,7 +216,7 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         r.hip = swing * 24.0 + 18.0 * (time * 15.0).sin();
         r.shift = 4.0 * (time * 24.0).sin();
         r.tilt = -swing * 0.14 + 0.09 * (time * 13.0).cos();
-        r.stretch = (1.025 + pull_up * 0.032 + 0.018 * (time * 16.0).sin()).clamp(0.96, 1.068);
+        r.stretch = 1.0 + pull_up * 0.010 + 0.005 * (time * 16.0).sin();
         // Panicked darting eyes while suspended in mid-air!
         r.look = [
             ((vx / 340.0).tanh() * 0.55 + 0.35 * (time * 7.5).sin()).clamp(-0.85, 0.85),
@@ -236,7 +236,7 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         let drift = (-vx / 480.0).tanh();
         r.art = Art::Fall;
         r.lift = 10.0;
-        r.stretch = (1.015 + fall * 0.045).clamp(1.0, 1.068);
+        r.stretch = 1.0 + fall * 0.015;
         r.lean = (drift * 0.048 + 0.016 * (time * 19.0).sin()).clamp(-0.072, 0.072);
         r.hip = drift * 18.0 + 16.0 * (time * 18.0).sin();
         r.shift = 3.5 * (time * 22.0).cos();
@@ -250,9 +250,35 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         return r;
     }
 
+    // A real fall ends on the floor: she bumps down, sits there dazed, and then gets up.
+    if let Some((t, impact)) = mood.landing
+        && impact > SMALL_DROP
+        && t < GETS_UP
+    {
+        let daze = 1.0 - smooth((t - 0.9) / 0.7);
+        r.art = if t < 0.12 { Art::Fall } else { Art::Sit };
+        r.lift = 14.0 * impact * bump(t, 0.16, 0.42);
+        r.stretch = 1.0 - 0.20 * bump(t, -0.10, 0.20) - 0.07 * bump(t, 0.40, 0.62);
+        r.tilt = 0.15 * (t * 7.0).sin() * daze;
+        r.lean = 0.022 * (t * 7.0).cos() * daze;
+        r.look = [0.55 * (t * 9.0).cos() * daze, 0.35 * (t * 9.0).sin() * daze];
+        r.head_look = [0.35 * (t * 7.0).sin() * daze, 0.12 * daze];
+        r.blink = bump(t, 0.12, 0.50).max(bump(t, 1.05, 1.35));
+        r.talk = 0.35 * bump(t, 0.20, 0.80);
+        r.smile = 0.7 * (1.0 - daze);
+        r.brow = 0.0;
+        r.blush = 0.85;
+        return r;
+    }
+
     // Touchdown on the floor: cushioned Pixar squat, elastic rebound hop, rosy blush & happy glance!
     if let Some((t, impact)) = mood.landing {
-        let amp = impact.clamp(0.35, 1.25);
+        // After a fall she only gets up, without bouncing again.
+        let (t, amp) = if impact > SMALL_DROP {
+            (t - GETS_UP, 0.25)
+        } else {
+            (t, impact.clamp(0.35, 1.25))
+        };
         r.art = Art::Stand;
         r.lift = 32.0 * amp * bump(t, 0.22, 0.60);
         r.stretch = (1.0 - 0.145 * amp * bump(t, 0.0, 0.24) + 0.038 * amp * bump(t, 0.22, 0.58)
@@ -402,6 +428,16 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
     r
 }
 
+/// How hard a landing may be for her to stay on her feet.
+pub const SMALL_DROP: f32 = 0.52;
+/// When she stands up again after a fall, in seconds.
+const GETS_UP: f32 = 1.9;
+
+/// How long a landing takes until she acts as always, in seconds.
+pub fn landing_time(impact: f32) -> f32 {
+    if impact > SMALL_DROP { GETS_UP + 1.15 } else { 1.15 }
+}
+
 fn smooth(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -459,7 +495,7 @@ mod tests {
         );
         assert_eq!(carried.art, Art::Scared);
         assert!(carried.lean < -0.02 && carried.blush > 0.5);
-        assert!(carried.stretch > 1.01 && carried.lift > 15.0);
+        assert!((0.98..1.02).contains(&carried.stretch) && carried.lift > 15.0);
 
         let falling = pose(
             1.5,
@@ -472,7 +508,18 @@ mod tests {
             None,
         );
         assert_eq!(falling.art, Art::Fall);
-        assert!(falling.stretch > 1.03 && falling.blush > 0.5);
+        assert!((1.0..1.03).contains(&falling.stretch) && falling.blush > 0.5);
+
+        let landed = |t, impact| {
+            let mood = Mood {
+                landing: Some((t, impact)),
+                ..Default::default()
+            };
+            pose(3.0, [0.0, 0.0], mood, None).art
+        };
+        assert_eq!(landed(0.5, 1.0), Art::Sit, "on the floor after a fall");
+        assert_eq!(landed(2.0, 1.0), Art::Stand, "up again");
+        assert_eq!(landed(0.5, 0.4), Art::Stand, "a small drop");
 
         let patted = pose(
             2.0,

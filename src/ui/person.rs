@@ -61,7 +61,7 @@ impl Art {
             },
             Self::Sit => Layout {
                 ground: [512.0, 1456.0],
-                scale: 0.68,
+                scale: 0.74,
                 hips_y: 1170.0,
                 neck: [500.0, 685.0],
                 bun: [485.0, 155.0, 145.0],
@@ -85,7 +85,8 @@ impl Art {
             },
             Self::Scared => Layout {
                 ground: [514.0, 1465.0],
-                scale: 0.90,
+                // Her head is as big as in the other pictures.
+                scale: 0.95,
                 hips_y: 885.0,
                 neck: [518.0, 520.0],
                 bun: [435.0, 145.0, 130.0],
@@ -99,7 +100,7 @@ impl Art {
             },
             Self::Fall => Layout {
                 ground: [525.0, 1480.0],
-                scale: 0.83,
+                scale: 0.965,
                 hips_y: 900.0,
                 neck: [520.0, 575.0],
                 bun: [435.0, 185.0, 145.0],
