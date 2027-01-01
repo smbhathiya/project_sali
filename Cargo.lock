@@ -3435,6 +3435,7 @@ dependencies = [
  "eframe",
  "getrandom 0.4.4",
  "image",
+ "serde",
  "serde_json",
  "sha2",
  "snow",
