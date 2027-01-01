@@ -1,12 +1,12 @@
-//! The Claude tab: connection status and the conversation.
+//! The Claude tab: connection cards, prompt chips and modern message bubbles.
 
 use super::theme::{self, muted, strong};
 use crate::bridge::Bridge;
 use crate::claude::{self, Connection, Event, Running};
 use crate::tools::Approvals;
 use eframe::egui::{
-    Align, Context, Frame, Key, Label, Layout, Margin, OpenUrl, RichText, ScrollArea, Spinner,
-    TextEdit, Ui,
+    Align, Button, Context, Frame, Key, Label, Layout, Margin, OpenUrl, RichText, ScrollArea,
+    Spinner, Stroke, TextEdit, Ui, vec2,
 };
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
@@ -68,12 +68,10 @@ impl Chat {
         self.running.is_some()
     }
 
-    /// True while words are arriving, and for a moment after.
     pub fn talking(&self, now: f64) -> bool {
         now - self.last_text < 1.2
     }
 
-    /// Take in whatever Claude has sent since the last frame.
     pub fn poll(&mut self, now: f64) {
         let Some((_, events)) = &self.running else {
             return;
@@ -131,44 +129,54 @@ impl Chat {
 
     pub fn show(&mut self, ui: &mut Ui) {
         let connection = *self.connection.lock().unwrap();
+        let c = theme::colors(ui);
         match connection {
             Connection::Connected => self.conversation(ui),
             Connection::Checking => {
-                theme::says(ui, "Checking the Claude connection…");
-                ui.add(Spinner::new().size(20.0));
-                ui.label(muted("If a sign-in window is open, finish there."));
+                theme::says_status(ui, c.warn, "Checking your Claude connection…");
+                theme::card(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(Spinner::new().size(18.0));
+                        ui.label(muted("If a sign-in window opened, finish there."));
+                    });
+                });
             }
             Connection::NotInstalled => {
-                theme::says(ui, "Install the Claude CLI to chat with me here.");
-                ui.label("Then check again. Monitor and Clean work without it.");
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if theme::filled(ui, "How to install", true).clicked() {
-                        ui.ctx().open_url(OpenUrl::new_tab(claude::SETUP_PAGE));
-                    }
-                    if ui.button("Check again").clicked() {
-                        self.check(ui.ctx(), false);
-                    }
+                theme::says_status(ui, c.warn, "Install Claude CLI to chat with me.");
+                theme::card(ui, |ui| {
+                    ui.label("Monitor and Clean work right away. Install the official CLI whenever you'd like to chat.");
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if theme::filled(ui, "How to install", true).clicked() {
+                            ui.ctx().open_url(OpenUrl::new_tab(claude::SETUP_PAGE));
+                        }
+                        if theme::subtle_button(ui, "Check again").clicked() {
+                            self.check(ui.ctx(), false);
+                        }
+                    });
                 });
             }
             Connection::SignedOut => {
-                theme::says(ui, "Sign in to Claude to chat with me here.");
-                ui.label("Claude's own sign-in opens in a new window. Sali never sees your login.");
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if theme::filled(ui, "Sign in", true).clicked() {
-                        self.check(ui.ctx(), true);
-                    }
-                    if ui.button("Check again").clicked() {
-                        self.check(ui.ctx(), false);
-                    }
+                theme::says_status(ui, c.warn, "Sign in to Claude to start chatting.");
+                theme::card(ui, |ui| {
+                    ui.label("Claude opens its own sign-in window. Sali never sees your password or token.");
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if theme::filled(ui, "Sign in", true).clicked() {
+                            self.check(ui.ctx(), true);
+                        }
+                        if theme::subtle_button(ui, "Check again").clicked() {
+                            self.check(ui.ctx(), false);
+                        }
+                    });
                 });
             }
         }
     }
 
     fn conversation(&mut self, ui: &mut Ui) {
-        let height = (ui.available_height() - 84.0).max(80.0);
+        let c = theme::colors(ui);
+        let height = (ui.available_height() - 88.0).max(90.0);
         ScrollArea::vertical()
             .id_salt("chat")
             .max_height(height)
@@ -182,60 +190,96 @@ impl Chat {
                 for (from, text) in &self.messages {
                     match from {
                         _ if text.is_empty() => {}
-                        From::Note => drop(ui.label(muted(text.clone()))),
-                        From::Problem => drop(ui.label(strong(text.clone()))),
-                        _ => bubble(ui, *from == From::You, text),
+                        From::Note => {
+                            theme::badge(ui, format!("✦ {text}"));
+                            ui.add_space(4.0);
+                        }
+                        From::Problem => {
+                            Frame::new()
+                                .fill(c.card)
+                                .stroke(Stroke::new(1.0, c.danger))
+                                .corner_radius(10)
+                                .inner_margin(Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.label(strong(text.clone()).color(c.danger));
+                                });
+                            ui.add_space(4.0);
+                        }
+                        _ => message_bubble(ui, *from == From::You, text),
                     }
                 }
                 if self.thinking() {
-                    ui.add(Spinner::new().size(16.0));
+                    ui.horizontal(|ui| {
+                        ui.add(Spinner::new().size(15.0));
+                        ui.label(muted("Sali is thinking…"));
+                    });
                 }
             });
-        ui.add_space(4.0);
-        let input = ui.add(
-            TextEdit::singleline(&mut self.input)
-                .hint_text("Ask Sali about this PC")
-                .margin(Margin::symmetric(10, 8))
-                .desired_width(f32::INFINITY),
-        );
-        let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-        ui.horizontal(|ui| {
-            if self.thinking() {
-                if ui.button("Stop").clicked() {
-                    self.stopped = true;
-                    self.approvals.close();
-                    if let Some((running, _)) = &self.running {
-                        running.stop();
+
+        ui.add_space(6.0);
+        Frame::new()
+            .fill(c.card)
+            .stroke(Stroke::new(1.0, c.line))
+            .corner_radius(13)
+            .inner_margin(Margin::symmetric(10, 8))
+            .show(ui, |ui| {
+                let input = ui.add(
+                    TextEdit::singleline(&mut self.input)
+                        .hint_text("Ask Sali anything about your PC…")
+                        .frame(Frame::NONE)
+                        .margin(Margin::symmetric(4, 4))
+                        .desired_width(f32::INFINITY),
+                );
+                let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                ui.horizontal(|ui| {
+                    if !self.messages.is_empty() && !self.thinking() {
+                        if theme::subtle_button(ui, "New chat").clicked() {
+                            self.messages.clear();
+                            self.session = None;
+                        }
                     }
-                }
-            } else {
-                let text = self.input.trim().to_string();
-                let clicked = theme::filled(ui, "Send", !text.is_empty()).clicked();
-                if (clicked || enter) && !text.is_empty() {
-                    self.input.clear();
-                    self.send(ui.ctx(), text);
-                    input.request_focus();
-                }
-                if !self.messages.is_empty() && ui.button("New chat").clicked() {
-                    self.messages.clear();
-                    self.session = None;
-                }
-            }
-        });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if self.thinking() {
+                            if theme::subtle_button(ui, "Stop").clicked() {
+                                self.stopped = true;
+                                self.approvals.close();
+                                if let Some((running, _)) = &self.running {
+                                    running.stop();
+                                }
+                            }
+                        } else {
+                            let text = self.input.trim().to_string();
+                            let clicked = theme::filled(ui, "Send", !text.is_empty()).clicked();
+                            if (clicked || enter) && !text.is_empty() {
+                                self.input.clear();
+                                self.send(ui.ctx(), text);
+                                input.request_focus();
+                            }
+                        }
+                    });
+                });
+            });
     }
 
     fn welcome(&mut self, ui: &mut Ui) {
-        theme::says(ui, "What would you like to know about this PC?");
+        let c = theme::colors(ui);
+        theme::says_status(ui, c.good, "What would you like to check together?");
         ui.label(theme::quiet(
-            "Claude can read this PC's status and app names. It asks you before it deletes or closes anything.",
+            "I can inspect your PC's load, running apps and cache folders, and I always ask before closing or deleting anything.",
         ));
-        ui.add_space(4.0);
+        ui.add_space(8.0);
         for idea in [
             "Why is my PC slow?",
             "What can I safely clean?",
             "Which apps use the most memory?",
+            "Do a little dance for me!",
         ] {
-            if ui.button(idea).clicked() {
+            let btn = Button::new(RichText::new(format!("→  {idea}")).color(c.ink))
+                .fill(c.card)
+                .stroke(Stroke::new(1.0, c.line))
+                .corner_radius(10)
+                .min_size(vec2(ui.available_width(), 34.0));
+            if ui.add(btn).clicked() {
                 self.send(ui.ctx(), idea.into());
             }
         }
@@ -244,34 +288,42 @@ impl Chat {
 
 fn describe(tool: &str) -> &'static str {
     match tool {
-        "device_status" => "Checked this PC",
-        "list_apps" => "Looked at running apps",
-        "scan_caches" => "Measured the caches",
-        "clean_caches" => "Asked to clean caches",
-        "close_app" => "Asked to close an app",
-        "perform" => "Did a move",
-        _ => "Used a tool",
+        "device_status" => "Checked device status",
+        "list_apps" => "Inspected running apps",
+        "scan_caches" => "Scanned cache folders",
+        "clean_caches" => "Requested cache cleanup",
+        "close_app" => "Requested to close an app",
+        "perform" => "Performed an animation",
+        _ => "Used a helper tool",
     }
 }
 
-/// Your words sit in a black bubble; Sali's are plain text, since the panel is her bubble.
-fn bubble(ui: &mut Ui, mine: bool, text: &str) {
+fn message_bubble(ui: &mut Ui, mine: bool, text: &str) {
+    let c = theme::colors(ui);
     if !mine {
-        ui.add(Label::new(text).wrap().selectable(true));
+        Frame::new()
+            .fill(c.card)
+            .stroke(Stroke::new(1.0, c.line))
+            .corner_radius(13)
+            .inner_margin(Margin::symmetric(12, 9))
+            .show(ui, |ui| {
+                ui.set_max_width(ui.available_width() - 24.0);
+                ui.add(Label::new(RichText::new(text).color(c.ink)).wrap().selectable(true));
+            });
         ui.add_space(6.0);
         return;
     }
     ui.with_layout(Layout::top_down(Align::Max), |ui| {
-        ui.set_max_width(ui.available_width() - 12.0);
+        ui.set_max_width(ui.available_width() - 8.0);
         Frame::new()
-            .fill(theme::colors(ui).ink)
-            .corner_radius(12)
-            .inner_margin(Margin::symmetric(12, 8))
+            .fill(c.accent)
+            .corner_radius(13)
+            .inner_margin(Margin::symmetric(12, 9))
             .show(ui, |ui| {
-                ui.set_max_width(260.0);
+                ui.set_max_width(256.0);
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                    let text = RichText::new(text).color(theme::colors(ui).paper);
-                    ui.add(Label::new(text).wrap().selectable(true));
+                    let msg = RichText::new(text).color(c.accent_ink);
+                    ui.add(Label::new(msg).wrap().selectable(true));
                 });
             });
     });

@@ -1,10 +1,10 @@
-//! The Clean tab.
+//! The Clean tab: interactive cache category cards and safe one-click cleanup.
 
 use super::theme::{self, muted, strong};
 use crate::cleaner::{self, CATEGORIES, Cleaner, Tally};
 use crate::format::bytes;
 use crate::tools::Tools;
-use eframe::egui::{Align, Checkbox, Context, Layout, ScrollArea, Spinner, Ui};
+use eframe::egui::{Align, Checkbox, Context, Frame, Layout, Margin, ScrollArea, Spinner, Stroke, Ui};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
@@ -32,7 +32,7 @@ impl Clean {
         work.busy = Some(if chosen.is_empty() {
             "Looking for cache files…"
         } else {
-            "Cleaning…"
+            "Cleaning selected caches…"
         });
         let (shared, ctx, tools) = (self.work.clone(), ctx.clone(), tools.clone());
         std::thread::spawn(move || {
@@ -49,7 +49,7 @@ impl Clean {
                     }
                     let mut text = format!("Freed {}.", bytes(total.bytes));
                     if total.skipped > 0 {
-                        text += &format!(" {} files are in use and were kept.", total.skipped);
+                        text += &format!(" {} files in use were kept.", total.skipped);
                     }
                     result = Some(text);
                 }
@@ -72,7 +72,12 @@ impl Clean {
         };
         if let Some(busy) = busy {
             theme::says(ui, busy);
-            ui.add(Spinner::new().size(20.0));
+            theme::card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.add(Spinner::new().size(18.0));
+                    ui.label(muted("Checking temporary folders safely…"));
+                });
+            });
             return;
         }
         let Some(sizes) = sizes else {
@@ -89,82 +94,106 @@ impl Clean {
             .filter(|c| usable(c.id))
             .map(|c| sizes[c.id].bytes)
             .sum();
-        theme::says(
+        let col = theme::colors(ui);
+        let dot = if found == 0 { col.good } else { col.accent };
+        theme::says_status(
             ui,
+            dot,
             &match result {
                 Some(result) => result,
-                None if found == 0 => "There's nothing to clean right now.".into(),
-                None => format!("You can free up to {}.", bytes(found)),
+                None if found == 0 => "Everything is tidy — nothing to clean.".into(),
+                None => format!("You can safely free up to {}.", bytes(found)),
             },
         );
+
         let mut total = 0;
         let list = ScrollArea::vertical()
             .id_salt("caches")
-            .max_height(ui.available_height() - 48.0);
+            .max_height((ui.available_height() - 48.0).max(120.0));
         list.auto_shrink(false).show(ui, |ui| {
-            for c in &CATEGORIES {
-                let size = sizes.get(c.id).copied().unwrap_or_default();
-                let blocked = tools.blocked_by(c);
-                let usable = usable(c.id);
-                if !usable {
-                    self.chosen.remove(c.id);
+            for cat in &CATEGORIES {
+                let size = sizes.get(cat.id).copied().unwrap_or_default();
+                let blocked = tools.blocked_by(cat);
+                let ok = usable(cat.id);
+                if !ok {
+                    self.chosen.remove(cat.id);
                 }
-                ui.horizontal(|ui| {
-                    let mut on = self.chosen.contains(c.id);
-                    if ui
-                        .add_enabled(usable, Checkbox::new(&mut on, strong(c.name)))
-                        .changed()
-                    {
-                        self.confirm = false;
-                        if on {
-                            self.chosen.insert(c.id)
+                let mut on = self.chosen.contains(cat.id);
+                let border = if on {
+                    Stroke::new(1.3, col.accent)
+                } else {
+                    Stroke::new(1.0, col.line)
+                };
+                Frame::new()
+                    .fill(col.card)
+                    .stroke(border)
+                    .corner_radius(12)
+                    .inner_margin(Margin::symmetric(12, 10))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(ok, Checkbox::new(&mut on, strong(cat.name)))
+                                .changed()
+                            {
+                                self.confirm = false;
+                                if on {
+                                    self.chosen.insert(cat.id);
+                                } else {
+                                    self.chosen.remove(cat.id);
+                                }
+                            }
+                            if on {
+                                total += size.bytes;
+                            }
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if size.files == 0 {
+                                    theme::badge(ui, "Empty");
+                                } else {
+                                    theme::badge(ui, bytes(size.bytes));
+                                }
+                            });
+                        });
+                        if size.files > 0 && blocked.is_some() {
+                            let browser = cat.name.trim_end_matches(" cache");
+                            ui.label(
+                                eframe::egui::RichText::new(format!(
+                                    "Close {browser} first to clean this cache."
+                                ))
+                                .small()
+                                .color(col.warn),
+                            );
                         } else {
-                            self.chosen.remove(c.id)
-                        };
-                    }
-                    if on {
-                        total += size.bytes;
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add_space(12.0);
-                        if size.files == 0 {
-                            ui.label(theme::quiet("Empty"));
-                        } else {
-                            ui.label(bytes(size.bytes));
+                            ui.label(muted(cat.about));
                         }
                     });
-                });
-                if size.files > 0 && blocked.is_some() {
-                    let browser = c.name.trim_end_matches(" cache");
-                    ui.label(muted(format!("Close {browser} to clean this.")));
-                } else {
-                    ui.label(muted(c.about));
-                }
-                ui.add_space(8.0);
+                ui.add_space(4.0);
             }
         });
+
+        ui.add_space(4.0);
         let ready = !self.chosen.is_empty();
         ui.horizontal_wrapped(|ui| {
             if self.confirm && ready {
-                ui.label(format!("Delete {} for good?", bytes(total)));
+                ui.label(strong(format!("Delete {}?", bytes(total))));
                 if theme::filled(ui, "Delete", true).clicked() {
                     self.confirm = false;
                     let chosen = std::mem::take(&mut self.chosen).into_iter().collect();
                     self.start(ui.ctx(), tools, chosen);
                 }
-                if ui.button("Keep").clicked() {
+                if theme::subtle_button(ui, "Cancel").clicked() {
                     self.confirm = false;
                 }
             } else {
                 let label = if ready {
                     format!("Clean {}", bytes(total))
                 } else {
-                    "Clean".into()
+                    "Select caches to clean".into()
                 };
                 if theme::filled(ui, &label, ready).clicked() {
                     self.confirm = true;
                 }
-                if ui.button("Scan again").clicked() {
+                if theme::subtle_button(ui, "Scan again").clicked() {
                     self.work.lock().unwrap().result = None;
                     self.start(ui.ctx(), tools, vec![]);
                 }

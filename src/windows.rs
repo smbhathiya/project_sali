@@ -17,10 +17,11 @@ use windows_sys::Win32::System::Threading::{
     CreateMutexW, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
     QueryFullProcessImageNameW,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumThreadWindows, EnumWindows, GW_OWNER, GetCursorPos, GetWindow, GetWindowRect,
-    GetWindowTextLengthW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, PostMessageW,
-    WM_CLOSE,
+    EnumThreadWindows, EnumWindows, GW_OWNER, GetCursorPos, GetSystemMetrics, GetWindow,
+    GetWindowRect, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindow, IsWindowVisible,
+    PostMessageW, SM_SWAPBUTTON, WM_CLOSE,
 };
 
 /// Parts of Windows itself, and Sali. Closing these would break the desktop.
@@ -136,6 +137,19 @@ pub fn cursor() -> Option<(i32, i32)> {
     let mut at = POINT { x: 0, y: 0 };
     // SAFETY: `at` is a valid place for the result.
     (unsafe { GetCursorPos(&mut at) } != 0).then_some((at.x, at.y))
+}
+
+/// True while the primary mouse button is physically held down anywhere on the desktop.
+pub fn primary_mouse_down() -> bool {
+    // SAFETY: Both Win32 queries read global input state without side effects.
+    unsafe {
+        let vk = if GetSystemMetrics(SM_SWAPBUTTON) != 0 {
+            VK_RBUTTON
+        } else {
+            VK_LBUTTON
+        };
+        (GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0
+    }
 }
 
 /// Windows draws a thin frame and shadow around every window, even see-through ones.

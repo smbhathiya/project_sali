@@ -1,4 +1,4 @@
-//! Draws Sali's artwork with the graphics card.
+//! Draws Sali's artwork with the graphics card using cached OpenGL uniform locations.
 
 use super::acting::Rig;
 use eframe::egui::{PaintCallback, Rect};
@@ -17,13 +17,16 @@ pub enum Art {
     Back,
 }
 
-/// Where things are in one picture, in pixels of the 1024 x 1536 original.
+/// Where anatomical & facial landmarks sit in the 1024 x 1536 reference coordinate space.
 struct Layout {
     ground: [f32; 2],
     scale: f32,
+    hips_y: f32,
     neck: [f32; 2],
-    skin: [f32; 2],
-    /// Face angle, then centre and half size of both eyes and the mouth.
+    bun: [f32; 3],
+    skin_color: [f32; 3],
+    eye_bias: [f32; 2],
+    /// Face angle (radians), then centre & half-size of both eyes and the mouth.
     face: Option<(f32, [f32; 8], [f32; 4])>,
 }
 
@@ -39,32 +42,41 @@ impl Art {
     fn layout(self) -> Layout {
         match self {
             Self::Stand => Layout {
-                ground: [490.0, 1510.0],
+                ground: [485.0, 1516.0],
                 scale: 1.0,
-                neck: [535.0, 290.0],
-                skin: [519.0, 196.0],
+                hips_y: 850.0,
+                neck: [524.0, 442.0],
+                bun: [350.0, 102.0, 125.0],
+                skin_color: [0.986, 0.764, 0.653],
+                eye_bias: [-0.34, -0.05],
                 face: Some((
-                    -0.29,
-                    [490.0, 193.0, 21.0, 15.0, 549.0, 176.0, 16.0, 14.0],
-                    [538.0, 231.0, 27.0, 9.0],
+                    -0.255,
+                    [493.0, 286.0, 40.0, 25.5, 606.0, 256.0, 33.0, 24.5],
+                    [574.0, 350.0, 45.0, 12.5],
                 )),
             },
             Self::Sit => Layout {
-                ground: [520.0, 1515.0],
-                scale: 0.57,
-                neck: [545.0, 510.0],
-                skin: [566.0, 322.0],
+                ground: [512.0, 1456.0],
+                scale: 0.68,
+                hips_y: 1170.0,
+                neck: [500.0, 685.0],
+                bun: [485.0, 155.0, 145.0],
+                skin_color: [0.954, 0.730, 0.616],
+                eye_bias: [0.0, 0.0],
                 face: Some((
-                    -0.27,
-                    [503.0, 324.0, 36.0, 25.0, 614.0, 291.0, 28.0, 24.0],
-                    [592.0, 395.0, 48.0, 15.0],
+                    -0.018,
+                    [416.0, 478.0, 49.0, 33.0, 581.0, 476.0, 49.0, 33.0],
+                    [500.5, 584.0, 67.0, 15.0],
                 )),
             },
             Self::Back => Layout {
-                ground: [485.0, 1485.0],
+                ground: [512.0, 1516.0],
                 scale: 1.0,
-                neck: [510.0, 300.0],
-                skin: [0.0, 0.0],
+                hips_y: 860.0,
+                neck: [495.0, 445.0],
+                bun: [600.0, 125.0, 145.0],
+                skin_color: [0.0, 0.0, 0.0],
+                eye_bias: [0.0, 0.0],
                 face: None,
             },
         }
@@ -72,10 +84,48 @@ impl Art {
 }
 
 #[derive(Clone, Copy)]
+struct Uniforms {
+    art: Option<glow::UniformLocation>,
+    half_view: Option<glow::UniformLocation>,
+    pixel: Option<glow::UniformLocation>,
+    ground: Option<glow::UniformLocation>,
+    scale: Option<glow::UniformLocation>,
+    hips_y: Option<glow::UniformLocation>,
+    neck: Option<glow::UniformLocation>,
+    bun: Option<glow::UniformLocation>,
+    skin_color: Option<glow::UniformLocation>,
+    shift: Option<glow::UniformLocation>,
+    hip: Option<glow::UniformLocation>,
+    lift: Option<glow::UniformLocation>,
+    lean: Option<glow::UniformLocation>,
+    stretch: Option<glow::UniformLocation>,
+    turn: Option<glow::UniformLocation>,
+    turn_sin: Option<glow::UniformLocation>,
+    tilt_rot: Option<glow::UniformLocation>,
+    look: Option<glow::UniformLocation>,
+    head_look: Option<glow::UniformLocation>,
+    breath: Option<glow::UniformLocation>,
+    hair: Option<glow::UniformLocation>,
+    has_face: Option<glow::UniformLocation>,
+    face_rot: Option<glow::UniformLocation>,
+    eye_bias: Option<glow::UniformLocation>,
+    eyes: Option<glow::UniformLocation>,
+    mouth: Option<glow::UniformLocation>,
+    blink: Option<glow::UniformLocation>,
+    talk: Option<glow::UniformLocation>,
+    vowel: Option<glow::UniformLocation>,
+    smile: Option<glow::UniformLocation>,
+    brow: Option<glow::UniformLocation>,
+    blush: Option<glow::UniformLocation>,
+    ground_shadow: Option<glow::UniformLocation>,
+}
+
+#[derive(Clone, Copy)]
 pub struct Person {
     program: glow::Program,
     vertices: glow::VertexArray,
     art: [glow::Texture; 3],
+    u: Uniforms,
 }
 
 const VERTEX: &str = "#version 330
@@ -89,7 +139,7 @@ void main() {
 unsafe fn load(gl: &glow::Context, art: Art) -> Result<glow::Texture, String> {
     let image = image::load_from_memory(art.png()).map_err(|e| e.to_string())?;
     let mut image = image.into_rgba8();
-    // Multiply by alpha first, so that soft edges don't pick up stray colours.
+    // Premultiply RGB by alpha so bilinear/mipmap filtering never bleeds transparent border texels.
     for p in image.pixels_mut() {
         let a = p[3] as u32;
         for c in &mut p.0[..3] {
@@ -150,10 +200,47 @@ impl Person {
                 load(gl, Art::Sit)?,
                 load(gl, Art::Back)?,
             ];
+            let loc = |name| gl.get_uniform_location(program, name);
+            let u = Uniforms {
+                art: loc("art"),
+                half_view: loc("half_view"),
+                pixel: loc("pixel"),
+                ground: loc("ground"),
+                scale: loc("scale"),
+                hips_y: loc("hips_y"),
+                neck: loc("neck"),
+                bun: loc("bun"),
+                skin_color: loc("skin_color"),
+                shift: loc("shift"),
+                hip: loc("hip"),
+                lift: loc("lift"),
+                lean: loc("lean"),
+                stretch: loc("stretch"),
+                turn: loc("turn"),
+                turn_sin: loc("turn_sin"),
+                tilt_rot: loc("tilt_rot"),
+                look: loc("look"),
+                head_look: loc("head_look"),
+                breath: loc("breath"),
+                hair: loc("hair"),
+                has_face: loc("has_face"),
+                face_rot: loc("face_rot"),
+                eye_bias: loc("eye_bias"),
+                eyes: loc("eyes"),
+                mouth: loc("mouth"),
+                blink: loc("blink"),
+                talk: loc("talk"),
+                vowel: loc("vowel"),
+                smile: loc("smile"),
+                brow: loc("brow"),
+                blush: loc("blush"),
+                ground_shadow: loc("ground_shadow"),
+            };
             Ok(Self {
                 program,
                 vertices: gl.create_vertex_array()?,
                 art,
+                u,
             })
         }
     }
@@ -164,17 +251,20 @@ impl Person {
         let half_view = [half * rect.width() / rect.height(), half];
         // Turned away from us, we see her back.
         let facing = rig.turn.cos();
+        let turn_sin = rig.turn.sin();
         let art = if facing < 0.0 && rig.art == Art::Stand {
             Art::Back
         } else {
             rig.art
         };
-        let turn = if facing.abs() < 0.06 {
-            0.06
-        } else {
-            facing.abs()
-        };
+        let turn = facing.abs().max(0.06);
         let at_art = art.layout();
+        let (angle, eyes, mouth) = at_art.face.unwrap_or_default();
+        let tilt_rot = [(-rig.tilt).cos(), (-rig.tilt).sin()];
+        let face_rot = [angle.cos(), angle.sin()];
+        let has_face = if at_art.face.is_some() { 1.0 } else { 0.0 };
+        let u = self.u;
+
         let draw = move |gl: &glow::Context| {
             // SAFETY: egui calls this with its context current and restores its own state after.
             unsafe {
@@ -182,36 +272,52 @@ impl Person {
                 gl.bind_vertex_array(Some(self.vertices));
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(self.art[art as usize]));
-                let at = |name| gl.get_uniform_location(self.program, name);
-                gl.uniform_1_i32(at("art").as_ref(), 0);
-                for (name, [x, y]) in [
-                    ("half_view", half_view),
-                    ("ground", at_art.ground),
-                    ("neck", at_art.neck),
-                    ("skin", at_art.skin),
-                    ("look", rig.look),
+                gl.uniform_1_i32(u.art.as_ref(), 0);
+
+                for (loc, [x, y]) in [
+                    (u.half_view, half_view),
+                    (u.ground, at_art.ground),
+                    (u.neck, at_art.neck),
+                    (u.tilt_rot, tilt_rot),
+                    (u.look, rig.look),
+                    (u.head_look, rig.head_look),
+                    (u.hair, rig.hair),
+                    (u.face_rot, face_rot),
+                    (u.eye_bias, at_art.eye_bias),
                 ] {
-                    gl.uniform_2_f32(at(name).as_ref(), x, y);
+                    gl.uniform_2_f32(loc.as_ref(), x, y);
                 }
-                let (angle, eyes, mouth) = at_art.face.unwrap_or_default();
-                gl.uniform_4_f32_slice(at("eyes").as_ref(), &eyes);
-                gl.uniform_4_f32_slice(at("mouth").as_ref(), &mouth);
-                for (name, value) in [
-                    ("has_face", at_art.face.is_some() as u8 as f32),
-                    ("face_angle", angle),
-                    ("scale", at_art.scale),
-                    ("turn", turn),
-                    ("pixel", pixel),
-                    ("shift", rig.shift),
-                    ("lift", rig.lift),
-                    ("lean", rig.lean),
-                    ("stretch", rig.stretch),
-                    ("tilt", rig.tilt),
-                    ("breath", rig.breath),
-                    ("blink", rig.blink),
-                    ("talk", rig.talk),
+                for (loc, [x, y, z]) in [
+                    (u.bun, at_art.bun),
+                    (u.skin_color, at_art.skin_color),
                 ] {
-                    gl.uniform_1_f32(at(name).as_ref(), value);
+                    gl.uniform_3_f32(loc.as_ref(), x, y, z);
+                }
+                gl.uniform_4_f32_slice(u.eyes.as_ref(), &eyes);
+                gl.uniform_4_f32_slice(u.mouth.as_ref(), &mouth);
+
+                for (loc, value) in [
+                    (u.has_face, has_face),
+                    (u.scale, at_art.scale),
+                    (u.hips_y, at_art.hips_y),
+                    (u.turn, turn),
+                    (u.turn_sin, turn_sin),
+                    (u.pixel, pixel),
+                    (u.shift, rig.shift),
+                    (u.hip, rig.hip),
+                    (u.lift, rig.lift),
+                    (u.lean, rig.lean),
+                    (u.stretch, rig.stretch),
+                    (u.breath, rig.breath),
+                    (u.blink, rig.blink),
+                    (u.talk, rig.talk),
+                    (u.vowel, rig.vowel),
+                    (u.smile, rig.smile),
+                    (u.brow, rig.brow),
+                    (u.blush, rig.blush),
+                    (u.ground_shadow, rig.ground_shadow),
+                ] {
+                    gl.uniform_1_f32(loc.as_ref(), value);
                 }
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
             }

@@ -1,4 +1,4 @@
-//! Sali's windows: the floating face, the panel beside it and the tray icon.
+//! Sali's windows: the floating desktop companion, the redesigned speech-bubble panel and tray.
 
 mod acting;
 mod avatar;
@@ -14,9 +14,9 @@ use crate::monitor::{Load, Monitor};
 use crate::tools::{Approvals, Tools};
 use crate::{bridge, windows};
 use eframe::egui::{
-    self, Align, CentralPanel, Context, Frame, Key, Layout, Margin, PointerButton, Pos2, Rect,
-    ScrollArea, Sense, Shape, Stroke, StrokeKind, ThemePreference, Ui, Vec2, ViewportBuilder,
-    ViewportCommand, ViewportId, pos2, vec2,
+    self, Align, Button, CentralPanel, Context, Frame, Key, Layout, Margin, PointerButton, Pos2,
+    Rect, ScrollArea, Sense, Shape, Stroke, StrokeKind, ThemePreference, Ui, Vec2,
+    ViewportBuilder, ViewportCommand, ViewportId, pos2, vec2,
 };
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
@@ -25,12 +25,12 @@ use theme::strong;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
-/// The panel window: a speech bubble with room for its tail on either side.
-const PANEL: Vec2 = vec2(404.0, 590.0);
-const TAIL: f32 = 16.0;
-const GAP: f32 = 2.0;
-/// How close to Sali the panel must be dropped to become her speech bubble again.
-const SNAP: f32 = 40.0;
+/// The panel window: a modern companion card with room for its speech-bubble tail.
+const PANEL: Vec2 = vec2(416.0, 608.0);
+const TAIL: f32 = 15.0;
+const GAP: f32 = 4.0;
+/// How close to Sali the panel must be dropped to dock as her speech bubble again.
+const SNAP: f32 = 42.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
@@ -219,30 +219,23 @@ impl App {
         }
     }
 
-    /// Her place is the bottom corner nearest to her. She goes there at the start, and
-    /// slides back when she rests after being dragged away.
-    fn go_home(&mut self, ctx: &Context, face: Rect) {
+    /// Places Sali on the bottom-right floor at startup; thereafter she keeps whatever
+    /// horizontal spot on any monitor you dropped her at, standing/sitting on its floor.
+    fn place_avatar(&mut self, ctx: &Context, face: Rect) {
         let screen = screen(ctx, face.center());
-        let right = !self.placed || face.center().x > screen.center().x;
-        let x = if right {
-            screen.right() - face.width() + 20.0
-        } else {
-            screen.left() - 20.0
-        };
-        let home = pos2(x, screen.bottom() - face.height());
         if !self.placed {
+            let home = pos2(
+                screen.right() - face.width() + 20.0,
+                screen.bottom() - face.height(),
+            );
             windows::remove_outlines();
             self.placed = true;
             ctx.send_viewport_cmd(ViewportCommand::OuterPosition(home));
-        } else if self.avatar.at_rest() && !self.beside_her() && face.min.distance(home) > 1.5 {
-            let step = face.min + (home - face.min) * 0.16;
-            let near = face.min.distance(home) < 8.0;
-            ctx.send_viewport_cmd(ViewportCommand::OuterPosition(if near {
-                home
-            } else {
-                step
-            }));
-            ctx.request_repaint();
+        } else if !self.avatar.in_air() {
+            let settled = avatar_on_floor(face.min, face.size(), screen);
+            if face.min.distance(settled) > 1.5 {
+                ctx.send_viewport_cmd(ViewportCommand::OuterPosition(settled));
+            }
         }
     }
 
@@ -255,8 +248,7 @@ impl App {
         let home = beside(face, screen(ctx, face.center()));
         let on_right = face.center().x > home.x;
         let at = self.panel_at.unwrap_or(home);
-        // Level with her mouth when she stands.
-        let mouth = face.bottom() - 330.0 - at.y;
+        let mouth = face.bottom() - self.avatar.mouth_above_feet() - at.y;
         let tail = (self.girl && self.panel_at.is_none()).then_some((on_right, mouth));
         let mut builder = ViewportBuilder::default()
             .with_title("Sali panel")
@@ -267,14 +259,13 @@ impl App {
             .with_resizable(false)
             .with_taskbar(false)
             .with_always_on_top();
-        // Once dragged, Windows moves the panel; setting its place again would fight that.
         if self.panel_at.is_none() || self.panel_new {
             builder = builder.with_position(on_screen(at, screen(ctx, at + PANEL / 2.0)));
         }
         ctx.show_viewport_immediate(ViewportId::from_hash_of("panel"), builder, |ui, _| {
             drag_panel(ui, &mut self.panel_at, home, self.girl);
             bubble(ui, tail);
-            let frame = Frame::new().inner_margin(Margin::symmetric(TAIL as i8 + 18, 18));
+            let frame = Frame::new().inner_margin(Margin::symmetric(TAIL as i8 + 16, 16));
             CentralPanel::default()
                 .frame(frame)
                 .show(ui, |ui| self.panel_content(ui));
@@ -289,41 +280,54 @@ impl App {
     }
 
     fn panel_content(&mut self, ui: &mut Ui) {
+        let c = theme::colors(ui);
         ui.horizontal(|ui| {
-            let c = theme::colors(ui);
-            ui.spacing_mut().item_spacing.x = 18.0;
-            for (tab, name) in [
-                (Tab::Monitor, "Monitor"),
-                (Tab::Clean, "Clean"),
-                (Tab::Claude, "Claude"),
-            ] {
-                let on = self.tab == tab;
-                let text = strong(name).color(if on { c.ink } else { c.muted });
-                let button = egui::Button::new(text)
-                    .frame(false)
-                    .min_size(vec2(0.0, 28.0));
-                let response = ui.add(button);
-                if on || response.has_focus() {
-                    let y = response.rect.bottom();
-                    let line = Stroke::new(if on { 3.0 } else { 1.0 }, c.ink);
-                    ui.painter().hline(response.rect.x_range(), y, line);
-                }
-                if response.clicked() {
-                    self.tab = tab;
-                }
-            }
+            // Segmented pill navigation bar
+            Frame::new()
+                .fill(c.card_alt)
+                .stroke(Stroke::new(1.0, c.line))
+                .corner_radius(10)
+                .inner_margin(Margin::same(3))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    for (tab, name) in [
+                        (Tab::Monitor, "Monitor"),
+                        (Tab::Clean, "Clean"),
+                        (Tab::Claude, "Claude"),
+                    ] {
+                        let on = self.tab == tab;
+                        let label = strong(name)
+                            .size(12.5)
+                            .color(if on { c.ink } else { c.muted });
+                        let btn = Button::new(label)
+                            .fill(if on { c.card } else { egui::Color32::TRANSPARENT })
+                            .stroke(if on {
+                                Stroke::new(1.0, c.line)
+                            } else {
+                                Stroke::NONE
+                            })
+                            .corner_radius(7)
+                            .min_size(vec2(62.0, 24.0));
+                        if ui.add(btn).clicked() {
+                            self.tab = tab;
+                        }
+                    }
+                });
+
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let close = egui::Button::new(strong("×").size(20.0))
-                    .frame(false)
+                let close = Button::new(strong("×").size(17.0).color(c.muted))
+                    .fill(c.card_alt)
+                    .stroke(Stroke::new(1.0, c.line))
+                    .corner_radius(8)
                     .min_size(vec2(28.0, 28.0));
                 if ui.add(close).on_hover_text("Close panel").clicked() {
                     self.panel = false;
                 }
-                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.spacing_mut().item_spacing.x = 6.0;
                 theme::menu(ui);
             });
         });
-        ui.add_space(12.0);
+        ui.add_space(10.0);
         if let Some(request) = self.tools.approvals.pending() {
             self.question(ui, &request);
         }
@@ -343,19 +347,22 @@ impl App {
 
     /// Claude wants to change something: only these buttons can let it.
     fn question(&self, ui: &mut Ui, request: &crate::tools::Request) {
+        let c = theme::colors(ui);
         theme::urgent(ui, |ui| {
-            ui.label(strong(&request.title).size(17.0));
+            ui.label(strong(&request.title).size(15.5).color(c.accent));
+            ui.add_space(2.0);
             ui.label(&request.detail);
+            ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if theme::filled(ui, "Allow", true).clicked() {
                     self.tools.approvals.answer(request.id, true);
                 }
-                if ui.button("Deny").clicked() {
+                if theme::subtle_button(ui, "Deny").clicked() {
                     self.tools.approvals.answer(request.id, false);
                 }
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(8.0);
     }
 }
 
@@ -364,7 +371,6 @@ impl eframe::App for App {
         [0.0; 4]
     }
 
-    /// Also runs while Sali is hidden, so the tray and a running chat keep working.
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         while let Ok(command) = self.commands.try_recv() {
             self.run(ctx, command);
@@ -382,9 +388,6 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let face = ctx.input(|i| i.viewport().outer_rect);
-        if let (Some(face), false) = (face, ctx.input(|i| i.pointer.any_down())) {
-            self.go_home(&ctx, face);
-        }
         let now = ctx.input(|i| i.time);
         if let Some(action) = self.tools.act.lock().unwrap().take() {
             self.avatar.play(action, now);
@@ -395,13 +398,13 @@ impl eframe::App for App {
             thinking: self.chat.thinking() && !talking,
             asking: self.tools.approvals.pending().is_some(),
             talking,
-            worry: match self.tools.monitor.snapshot().load() {
+            worry: match self.tools.monitor.load() {
                 Load::Calm => 0.0,
                 Load::Busy => 0.5,
                 Load::Strained => 1.0,
             },
+            ..Default::default()
         };
-        // The window itself stays, empty: eframe can't open the panel while it is hidden.
         if !self.girl {
             self.avatar.hide(&ctx);
             if self.panel {
@@ -409,6 +412,9 @@ impl eframe::App for App {
             }
         } else if self.avatar.show(ui, mood) {
             self.panel = !self.panel;
+        }
+        if let (Some(face), false) = (face, ctx.input(|i| i.pointer.any_down())) {
+            self.place_avatar(&ctx, face);
         }
         if let (true, Some(face)) = (self.panel, face) {
             let body =
@@ -420,12 +426,9 @@ impl eframe::App for App {
     }
 }
 
-/// Dragging any empty part moves the panel. Dropped beside Sali, it becomes her speech
-/// bubble again.
-/// `at` is where the panel was put, if not beside her.
+/// Dragging any empty part moves the panel. Dropped beside Sali, it docks as her speech bubble.
 fn drag_panel(ui: &mut Ui, at: &mut Option<Pos2>, home: Pos2, girl: bool) {
     let id = ui.scope_id().with("move");
-    // Sensing clicks too makes the drag wait for movement, so that buttons keep their clicks.
     let response = ui.interact(ui.max_rect(), id, Sense::click_and_drag());
     let (window, pressed) = ui.input(|i| (i.viewport().outer_rect, i.pointer.any_down()));
     if response.drag_started_by(PointerButton::Primary) {
@@ -441,39 +444,37 @@ fn drag_panel(ui: &mut Ui, at: &mut Option<Pos2>, home: Pos2, girl: bool) {
     }
 }
 
-/// The panel's background: a speech bubble. `tail` says whether Sali is on the
-/// right, and how far down her mouth is.
+/// Refined modern companion speech-bubble card frame.
 fn bubble(ui: &Ui, tail: Option<(bool, f32)>) {
     let window = ui.max_rect();
     let rect = window.shrink2(vec2(TAIL, 2.0));
     let p = ui.painter();
     let c = theme::colors(ui);
-    let ink = Stroke::new(2.0, c.ink);
-    p.rect(rect, 18, c.paper, ink, StrokeKind::Inside);
+    let border = Stroke::new(1.3, c.line);
+    p.rect(rect, 20, c.paper, border, StrokeKind::Inside);
     let Some((on_right, mouth)) = tail else {
         return;
     };
     let (edge, tip, inwards) = if on_right {
-        (rect.right(), window.right() - 1.0, -3.0)
+        (rect.right(), window.right() - 1.5, -3.0)
     } else {
-        (rect.left(), window.left() + 1.0, 3.0)
+        (rect.left(), window.left() + 1.5, 3.0)
     };
-    let y = window.top() + mouth.clamp(44.0, window.height() - 60.0);
+    let y = window.top() + mouth.clamp(48.0, window.height() - 60.0);
     let (top, point, bottom) = (
-        pos2(edge, y - 11.0),
-        pos2(tip, y + 4.0),
-        pos2(edge, y + 11.0),
+        pos2(edge, y - 10.0),
+        pos2(tip, y + 3.0),
+        pos2(edge, y + 10.0),
     );
     let inside = [
-        pos2(edge + inwards, y + 11.0),
-        pos2(edge + inwards, y - 11.0),
+        pos2(edge + inwards, y + 10.0),
+        pos2(edge + inwards, y - 10.0),
     ];
     let fill = vec![top, point, bottom, inside[0], inside[1]];
     p.add(Shape::convex_polygon(fill, c.paper, Stroke::NONE));
-    p.add(Shape::line(vec![top, point, bottom], ink));
+    p.add(Shape::line(vec![top, point, bottom], border));
 }
 
-/// The usable part of the screen that holds this point, in egui points.
 fn screen(ctx: &Context, at: Pos2) -> Rect {
     let scale = ctx.pixels_per_point();
     match windows::work_area((at.x * scale) as i32, (at.y * scale) as i32) {
@@ -485,12 +486,17 @@ fn screen(ctx: &Context, at: Pos2) -> Rect {
     }
 }
 
-/// Keep the whole panel inside the screen.
 fn on_screen(at: Pos2, screen: Rect) -> Pos2 {
     at.min(screen.max - PANEL).max(screen.min)
 }
 
-/// Put the panel on the side of the face that has room, fully on screen.
+/// Keeps Sali standing on the monitor's floor at whatever horizontal X spot she was dropped.
+fn avatar_on_floor(at: Pos2, size: Vec2, screen: Rect) -> Pos2 {
+    let min_x = screen.left() - 40.0;
+    let max_x = (screen.right() - size.x + 40.0).max(min_x);
+    pos2(at.x.clamp(min_x, max_x), screen.bottom() - size.y)
+}
+
 fn beside(face: Rect, screen: Rect) -> Pos2 {
     let left = face.left() - GAP - PANEL.x;
     let x = if left >= screen.left() {
@@ -541,7 +547,6 @@ mod tests {
         };
         let moved = egui::Event::PointerMoved;
 
-        // A button on the panel keeps its own clicks.
         let x = pos2(80.0, 65.0);
         for events in [
             vec![],
@@ -596,14 +601,23 @@ mod tests {
         let size = avatar::SIZE;
         for at in [
             pos2(1762.0, 0.0),
-            pos2(0.0, 700.0),
-            pos2(1762.0, 700.0),
+            pos2(0.0, 600.0),
+            pos2(1762.0, 600.0),
             pos2(300.0, 400.0),
         ] {
             let face = Rect::from_min_size(at, size);
             let panel = Rect::from_min_size(beside(face, screen), PANEL);
             assert!(screen.contains_rect(panel), "{at:?}");
             assert!(!panel.intersects(face), "{at:?}");
+        }
+    }
+
+    #[test]
+    fn avatar_keeps_horizontal_spot_on_floor() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1040.0));
+        for x in [0.0, 420.0, 960.0, 1700.0] {
+            let placed = avatar_on_floor(pos2(x, 200.0), avatar::SIZE, screen);
+            assert_eq!(placed, pos2(x, 1040.0 - avatar::SIZE.y));
         }
     }
 }

@@ -109,6 +109,11 @@ impl Monitor {
     pub fn snapshot(&self) -> Snapshot {
         self.0.lock().unwrap().clone()
     }
+
+    /// Reads the current system load without cloning the full process table on every UI frame.
+    pub fn load(&self) -> Load {
+        self.0.lock().unwrap().load()
+    }
 }
 
 fn sample_forever(shared: &Mutex<Snapshot>) -> Result<(), sysinfo::Error> {
