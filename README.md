@@ -13,7 +13,27 @@ herself standing at the bottom. Either one opens a liquid-glass panel.
   person, several, or everyone.
 - **Notes**: write things down, and be reminded once, every day or every week.
 
-## Run it
+## Install it
+
+Download the setup from the [newest release](https://github.com/smbhathiya/project_sali/releases/latest)
+and run it. It works on 64-bit Windows 10 and 11, needs nothing
+else, and doesn't ask for administrator rights. Uninstalling asks whether to
+delete your notes, chats and settings.
+
+The setup isn't signed, so Windows may warn about an unknown publisher. Press **More info**, then
+**Run anyway**.
+
+## Update it
+
+Sali asks GitHub for a new version when she starts and every six hours, and tells you when there
+is one. **Update now** downloads the setup, compares it with GitHub's checksum and installs it. She
+closes for a moment and comes back, and your notes, chats and settings stay. **Check now** is in
+Settings. Nothing is installed until you press the button.
+
+GitHub sees your internet address when Sali asks, as with any website, and nothing else about you.
+Set `SALI_NO_UPDATE_CHECK=1` to stop her from looking by herself.
+
+## Run it from the source
 
 You need Windows 10 or 11 and [Rust](https://rustup.rs).
 
@@ -108,7 +128,8 @@ send it.
 ## Change how Sali looks
 
 Her pictures are in `assets`: `stand.png`, `sit.png`, `back.png` (720 x 1080, transparent
-background). Replace them and rebuild. The app icon is `pill.png` (256 x 256). If her face is
+background). Replace them and rebuild. The app icon is `pill.png` (256 x 256), and the same picture as
+`icon.ico` for Windows and the setup. If her face is
 in a different place, update the positions in `Art::layout` in `src/ui/person.rs`, which are
 measured on a 1024 x 1536 version of the picture. Her moves are in `src/ui/acting.rs`.
 
@@ -118,10 +139,15 @@ measured on a 1024 x 1536 version of the picture. Her moves are in `src/ui/actin
 powershell -ExecutionPolicy Bypass -File .\release.ps1
 ```
 
-This runs the tests, builds the app with the next build number and puts it in `dist`, for
-example `dist\Sali-0.3.0-build-2.exe`. The version is shown in Settings and in the file's
-properties. Change `version` in `Cargo.toml` for a bigger step, such as 0.4.0. Builds made any
+You also need [Inno Setup 6](https://jrsoftware.org/isinfo.php) for the setup. This runs the tests,
+builds the app with the next build number and puts two files in `dist`: the setup, for example
+`Sali-Setup-v0.4.0-build-5.exe`, and the app alone, `Sali-0.4.0-build-5.exe`. The version is shown in Settings and in the file's
+properties. Change `version` in `Cargo.toml` for a bigger step, such as 0.5.0. Builds made any
 other way are called "test build".
+
+To publish a version, raise `version` in `Cargo.toml`, write what is new in `release-notes.md`,
+commit everything and add `-Publish`. This needs the [GitHub CLI](https://cli.github.com). It pushes
+the code and creates the release, and every installed Sali then offers the update.
 
 ## Test
 

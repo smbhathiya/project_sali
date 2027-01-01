@@ -11,6 +11,7 @@ mod notes;
 mod shell;
 mod tools;
 mod ui;
+mod update;
 mod vault;
 mod windows;
 

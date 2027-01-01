@@ -24,6 +24,7 @@ pub enum Target {
     Monitor,
     Clean,
     Chat(To),
+    Update,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -210,6 +211,7 @@ fn news(ui: &mut Ui, news: &News) -> (Option<Pressed>, bool) {
                     Target::Clean => icon::DISK,
                     Target::Chat(To::Everyone) => icon::GROUP,
                     Target::Chat(_) => icon::CHAT,
+                    Target::Update => icon::DOWNLOAD,
                 };
                 ui.label(theme::symbol(picture, 16.0).color(c.accent));
                 let title = strong(&news.title).size(15.0).color(c.accent);

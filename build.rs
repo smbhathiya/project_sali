@@ -4,7 +4,7 @@ use winresource::{VersionInfo, WindowsResource};
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=assets/pill.png");
+    println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-env-changed=SALI_BUILD");
 
     // `release.ps1` gives every release its own number. Anything else is a test build.
@@ -21,15 +21,13 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let icon = std::path::Path::new(&std::env::var("OUT_DIR").unwrap()).join("sali.ico");
-    image::open("assets/pill.png").unwrap().save(&icon).unwrap();
     let part = |name: &str| std::env::var(name).unwrap().parse::<u64>().unwrap();
     let number = part("CARGO_PKG_VERSION_MAJOR") << 48
         | part("CARGO_PKG_VERSION_MINOR") << 32
         | part("CARGO_PKG_VERSION_PATCH") << 16
         | build.unwrap_or(0) as u64;
     let mut res = WindowsResource::new();
-    res.set_icon(icon.to_str().unwrap())
+    res.set_icon("assets/icon.ico")
         .set_version_info(VersionInfo::FILEVERSION, number)
         .set_version_info(VersionInfo::PRODUCTVERSION, number)
         .set("FileVersion", &format!("{version}.{}", build.unwrap_or(0)))

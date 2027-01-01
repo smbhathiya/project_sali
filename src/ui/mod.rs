@@ -14,6 +14,7 @@ mod notice;
 mod people;
 mod person;
 mod profile;
+mod update;
 pub mod theme;
 
 pub use acting::Action;
@@ -148,6 +149,7 @@ pub struct App {
     draft: notes::Draft,
     notices: notice::Notices,
     watch: notice::Watch,
+    update: update::Update,
     /// Unread LAN messages that Sali has already pointed out.
     unread: usize,
     commands: Receiver<Command>,
@@ -304,6 +306,7 @@ impl App {
             draft: Default::default(),
             notices: Default::default(),
             watch: Default::default(),
+            update: Default::default(),
             unread: 0,
             commands,
             tray,
@@ -371,6 +374,7 @@ impl App {
             (Some(notice::Pressed::Open(target)), _) => match target {
                 notice::Target::Monitor => self.open(Tab::Monitor),
                 notice::Target::Clean => self.open(Tab::Clean),
+                notice::Target::Update => self.open(Tab::Settings),
                 notice::Target::Chat(to) => {
                     self.people.go_to(to);
                     self.open(Tab::People);
@@ -605,7 +609,11 @@ impl App {
                 (Tab::Settings, icons::GEAR, "Settings"),
             ];
             for (tab, picture, name) in places.into_iter().filter(|_| !new) {
-                let count = if tab == Tab::People { self.unread } else { 0 };
+                let count = match tab {
+                    Tab::People => self.unread,
+                    Tab::Settings => self.update.waiting() as usize,
+                    _ => 0,
+                };
                 if theme::place(ui, picture, name, self.tab == tab, count).clicked() {
                     self.tab = tab;
                 }
@@ -623,6 +631,9 @@ impl App {
         }
         if new {
             return self.people.welcome(ui);
+        }
+        if self.tab != Tab::Settings {
+            self.update.banner(ui);
         }
         match self.tab {
             Tab::Claude => self.chat.show(ui),
@@ -655,6 +666,10 @@ impl App {
 
     fn settings(&mut self, ui: &mut Ui) {
         theme::says(ui, "Make it yours.");
+        if self.update.waiting() {
+            self.update.settings(ui);
+            ui.add_space(4.0);
+        }
         self.people.settings(ui);
         theme::card(ui, |ui| {
             theme::heading(ui, icons::SMILE, "Companion");
@@ -689,7 +704,9 @@ impl App {
             });
         }
         ui.add_space(4.0);
-        ui.label(theme::muted(concat!("Version ", env!("SALI_VERSION"))));
+        if !self.update.waiting() {
+            self.update.settings(ui);
+        }
     }
 
     /// How hard the PC is working, which also warms the colours.
@@ -731,6 +748,15 @@ impl eframe::App for App {
             self.run(ctx, command);
         }
         self.chat.poll(ctx.input(|i| i.time));
+        match self.update.poll(ctx) {
+            update::Happened::Nothing => {}
+            update::Happened::Found(version) => self.notices.push(notice::News {
+                title: format!("Sali {version} is available"),
+                text: "You can update with one click.".into(),
+                target: notice::Target::Update,
+            }),
+            update::Happened::Quit => self.run(ctx, Command::Quit),
+        }
         if self.tools.approvals.pending().is_some() && !self.panel {
             self.open(Tab::Claude);
         }

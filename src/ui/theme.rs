@@ -283,7 +283,7 @@ pub fn place(ui: &mut Ui, icon: char, name: &str, on: bool, count: usize) -> Res
     response.widget_info(|| {
         let text = match count {
             0 => name.to_string(),
-            n => format!("{name}, {n} unread"),
+            n => format!("{name}, {n} new"),
         };
         egui::WidgetInfo::selected(egui::Role::Tab, true, on, text)
     });
