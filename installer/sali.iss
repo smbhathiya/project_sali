@@ -67,6 +67,10 @@ Filename: "{app}\{#AppExe}"; Description: "{cm:LaunchProgram,{#AppName}}"; Flags
 ; Sali started this to update herself, so she comes back.
 Filename: "{app}\{#AppExe}"; Flags: nowait; Check: IsUpdate
 
+[UninstallDelete]
+; The speech recogniser that Sali downloaded. Chats, notes and settings stay.
+Type: filesandordirs; Name: "{localappdata}\Sali\whisper"
+
 [Code]
 var
   Installed: Boolean;

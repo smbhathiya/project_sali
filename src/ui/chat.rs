@@ -21,8 +21,6 @@ const SILENCE: Duration = Duration::from_secs(12);
 const WAIT: Duration = Duration::from_secs(8);
 /// Her own voice has to fade before she listens again.
 const FADE: Duration = Duration::from_millis(500);
-/// A pause this long ends a question that was asked through the pill.
-const PAUSE: Duration = Duration::from_millis(1600);
 
 #[derive(PartialEq)]
 enum From {
@@ -167,6 +165,15 @@ impl Chat {
         let mut ended = false;
         let mut goodbye = false;
         while let Ok(heard) = ear.listening.heard.try_recv() {
+            if heard == Heard::Speaking {
+                (ear.last, ear.sure) = (Instant::now(), false);
+                continue;
+            }
+            if matches!(&heard, Heard::Sure(text) if text.is_empty()) {
+                // It was only a noise.
+                ear.sure = true;
+                continue;
+            }
             if let (true, Heard::Maybe(text) | Heard::Sure(text)) = (ear.again, &heard)
                 && ear.text.trim().is_empty()
             {
@@ -178,6 +185,7 @@ impl Chat {
             }
             ear.last = Instant::now();
             match heard {
+                Heard::Speaking => {}
                 Heard::Maybe(text) => {
                     ear.sure = false;
                     self.input = joined(&ear.text, &text);
@@ -209,7 +217,7 @@ impl Chat {
             }
             ended = true;
         }
-        let paused = ear.sure && ear.last.elapsed() > PAUSE;
+        let paused = ear.sure && ear.last.elapsed() > ear.listening.pause;
         let said = !self.input.trim().is_empty();
         if self.talk.is_some() && said && self.trouble.is_none() && (paused || ended) {
             self.send_talk(ctx);
@@ -244,8 +252,11 @@ impl Chat {
         if *self.connection.lock().unwrap() != Connection::Connected {
             return false;
         }
-        if self.ear.is_some() {
-            // You are done.
+        if let Some(ear) = &self.ear {
+            // You are done. The last words may still be on their way.
+            if !ear.sure && ear.listening.finish() {
+                return true;
+            }
             if self.input.trim().is_empty() {
                 self.end_talk();
             } else {
@@ -668,7 +679,10 @@ impl Chat {
                             }
                             if listening {
                                 if theme::subtle_button(ui, icon::STOP, "Done").clicked() {
-                                    self.stop_listening();
+                                    let coming = self.ear.as_ref();
+                                    if !coming.is_some_and(|e| !e.sure && e.listening.finish()) {
+                                        self.stop_listening();
+                                    }
                                 }
                             } else if self.can_listen()
                                 && theme::icon_button(ui, icon::MIC, "Speak").clicked()
@@ -836,7 +850,7 @@ fn is_goodbye(text: &str) -> bool {
 fn is_noise(text: &str) -> bool {
     plain(text).split(' ').all(|word| {
         [
-            "", "a", "ah", "an", "and", "at", "but", "eh", "er", "hm", "him", "huh", "i", "if",
+            "", "a", "ah", "you", "an", "and", "at", "but", "eh", "er", "hm", "him", "huh", "i", "if",
             "in", "it", "mm", "of", "oh", "on", "that", "the", "to", "uh", "um",
         ]
         .contains(&word)
@@ -893,7 +907,7 @@ mod tests {
         say.send(Heard::Maybe("what is".into())).unwrap();
         chat.poll(&ctx, 0.0);
         assert_eq!(chat.talk(), Some(Talk::Listening("what is".into())));
-        chat.ear.as_mut().unwrap().last -= PAUSE * 2;
+        chat.ear.as_mut().unwrap().last -= Duration::from_secs(3);
         chat.poll(&ctx, 0.0);
         assert!(chat.listening(), "these words can still change");
         chat.dismiss_talk();
@@ -907,6 +921,24 @@ mod tests {
         assert_eq!(chat.talk(), Some(Talk::Trouble("no microphone".into())));
         chat.end_talk();
         assert_eq!(chat.input, "half a thought");
+    }
+
+    #[test]
+    fn a_question_waits_for_words_that_are_still_coming() {
+        let (mut chat, ctx) = chat();
+        chat.start_listening(&ctx);
+        chat.talk = Some(String::new());
+        let (say, ears) = voice::pretend();
+        chat.ear.as_mut().unwrap().listening = ears;
+        say.send(Heard::Sure("Close".into())).unwrap();
+        say.send(Heard::Speaking).unwrap();
+        chat.poll(&ctx, 0.0);
+        chat.ear.as_mut().unwrap().last -= Duration::from_secs(3);
+        chat.poll(&ctx, 0.0);
+        assert!(chat.listening() && chat.messages.is_empty(), "more is coming");
+        say.send(Heard::Sure(String::new())).unwrap();
+        chat.poll(&ctx, 0.0);
+        assert!(!chat.messages.is_empty(), "that was only a noise");
     }
 
     #[test]

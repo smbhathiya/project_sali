@@ -14,6 +14,7 @@ mod ui;
 mod update;
 mod vault;
 mod voice;
+mod whisper;
 mod windows;
 
 fn main() -> eframe::Result {

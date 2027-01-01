@@ -99,10 +99,15 @@ off in Settings.
 
 The microphone buttons only show while a microphone is connected.
 
-This uses the speech recognition and voices that come with Windows. They work without the internet,
-and your voice isn't recorded. The microphone turns off when you press **Done** or **Send**, close
-the panel, or say nothing for 12 seconds. Recognition works in the languages Windows has it for,
-such as English. Claude gets the text you send, like any other message.
+For much better recognition, press **Get Whisper** in Settings, under Voice. It downloads
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) and its *small* model (190 MB), and checks
+both before using them. Whisper runs on your PC: Sali gives it the sound straight from memory, and
+saves none of it. Your words appear after you pause. Sali tells it to expect English.
+
+Without Whisper, Sali uses the speech recognition that comes with Windows, in the languages
+Windows has it for, such as English. The voices come with Windows too. All of this works without
+the internet, and your voice isn't recorded. The microphone turns off when you press **Done** or
+**Send**, close the panel, or say nothing for 12 seconds. Claude gets the text you send, like any other message.
 
 ## Chat with people on your network
 

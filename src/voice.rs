@@ -1,6 +1,7 @@
 //! Sali's ears and voice: the speech recognition and the voices that come with Windows. Both work
 //! on this PC without the internet, and nothing you say is kept.
 
+use crate::whisper;
 use anyhow::{Context, Result, ensure};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -13,6 +14,10 @@ use windows::Win32::System::Com::{
     CoUninitialize,
 };
 use windows::core::{GUID, HSTRING, IUnknown, Interface, PCWSTR, PWSTR};
+
+const NO_MICROPHONE: &str = "I can't find a microphone. Connect one and try again.";
+/// A pause this long ends a question.
+const PAUSE: Duration = Duration::from_millis(1600);
 
 /// Keeps COM ready on a thread. Make it before, and drop it after, everything that uses COM.
 struct Com(bool);
@@ -62,6 +67,8 @@ pub fn watch_microphones(wake: impl Fn() + Send + 'static) -> Arc<AtomicBool> {
 
 #[derive(Debug, PartialEq)]
 pub enum Heard {
+    /// Somebody is speaking. The words come later.
+    Speaking,
     /// The words so far. They can still change.
     Maybe(String),
     Sure(String),
@@ -71,7 +78,23 @@ pub enum Heard {
 /// Listens until this is dropped.
 pub struct Listening {
     stop: Arc<AtomicBool>,
+    /// Only Whisper needs this. The recognition of Windows already gave all words.
+    finish: Option<Arc<AtomicBool>>,
     pub heard: Receiver<Heard>,
+    /// How long to wait for more after the last certain words.
+    pub pause: Duration,
+}
+
+impl Listening {
+    /// Turns the microphone off, but still gives the words that were already spoken, and then
+    /// `Ended`. False if there is nothing to wait for.
+    pub fn finish(&self) -> bool {
+        let Some(finish) = &self.finish else {
+            return false;
+        };
+        finish.store(true, SeqCst);
+        true
+    }
 }
 
 impl Drop for Listening {
@@ -85,23 +108,43 @@ impl Drop for Listening {
 pub fn pretend() -> (Sender<Heard>, Listening) {
     let (tx, heard) = channel();
     let stop = Arc::new(AtomicBool::new(false));
-    (tx, Listening { stop, heard })
+    let listening = Listening {
+        stop,
+        finish: None,
+        heard,
+        pause: PAUSE,
+    };
+    (tx, listening)
 }
 
 /// Starts listening to the microphone.
-pub fn listen(wake: impl Fn() + Send + 'static) -> Listening {
+pub fn listen(wake: impl Fn() + Send + Sync + 'static) -> Listening {
     let (tx, heard) = channel();
     let stop = Arc::new(AtomicBool::new(false));
     let until = stop.clone();
+    let whisper = whisper::ready();
+    let finish = whisper.is_some().then(Arc::<AtomicBool>::default);
+    let finished = finish.clone().unwrap_or_default();
+    // Whisper only starts after a pause, so most of the waiting is already done.
+    let pause = if whisper.is_some() { PAUSE / 3 } else { PAUSE };
     std::thread::spawn(move || {
         let tell = |what| {
             let _ = tx.send(what);
             wake();
         };
-        let result = microphone().and_then(|from| recognise(from, &until, tell));
+        let result = match whisper {
+            Some(_) if !has_microphone() => Err(anyhow::anyhow!(NO_MICROPHONE)),
+            Some(folder) => whisper::listen(&folder, &until, &finished, tell),
+            None => microphone().and_then(|from| recognise(from, &until, tell)),
+        };
         tell(Heard::Ended(result.err().map(|e| e.to_string())));
     });
-    Listening { stop, heard }
+    Listening {
+        stop,
+        finish,
+        heard,
+        pause,
+    }
 }
 
 struct Source {
@@ -113,7 +156,7 @@ fn microphone() -> Result<Source> {
     let com = Com::new();
     ensure!(
         has_microphone(),
-        "I can't find a microphone. Connect one and try again."
+        NO_MICROPHONE
     );
     let sound = make(&SpMMAudioIn).context("I can't use your microphone.")?;
     Ok(Source { sound, _com: com })

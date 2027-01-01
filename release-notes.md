@@ -14,6 +14,7 @@ Sali is a small desktop companion for Windows.
 
 ## New in this version
 
+- Sali can understand you much better: press **Get Whisper** in Settings, under Voice (190 MB). It runs on your PC, and your voice stays there.
 - Talk on without pressing the microphone again: after each answer, Sali listens for your next question. Say "stop" to end.
 - Updates and all other notifications appear below the pill, and **Update now** works right there.
 - **Boost memory** in the Monitor tab: background apps give back memory they aren't using. Nothing is closed.

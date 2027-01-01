@@ -7,6 +7,7 @@ mod chat;
 mod clean;
 mod boost;
 mod device;
+mod ears;
 mod files;
 mod glass;
 mod liquid;
@@ -144,6 +145,7 @@ pub struct App {
     glass: glass::Glass,
     device: device::Device,
     boost: boost::Boost,
+    ears: ears::Ears,
     clean: clean::Clean,
     chat: chat::Chat,
     people: people::People,
@@ -302,6 +304,7 @@ impl App {
             glass,
             device: Default::default(),
             boost: Default::default(),
+            ears: Default::default(),
             clean: Default::default(),
             chat,
             people,
@@ -785,6 +788,7 @@ impl App {
                 } else {
                     "Connect a microphone to talk to Sali. Its button then appears on the pill and in the Claude tab."
                 }));
+                self.ears.show(ui);
                 notes.set_alerts(alerts);
             });
         }
