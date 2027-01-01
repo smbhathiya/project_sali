@@ -153,7 +153,10 @@ fn old_enough(meta: &Metadata, cutoff: Option<SystemTime>) -> bool {
 fn walk(dir: &Path, cutoff: Option<SystemTime>, delete: bool, tally: &mut Tally) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
-        let Ok(meta) = fs::symlink_metadata(&path) else {
+        // A listing already carries these details, which makes scanning many times faster.
+        // They can be slightly out of date, so ask the disk again before deleting.
+        let meta = if delete { fs::symlink_metadata(&path) } else { entry.metadata() };
+        let Ok(meta) = meta else {
             continue;
         };
         if is_link(&meta) {
