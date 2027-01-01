@@ -2,7 +2,7 @@
 //! unchanged, and lets it replace her. `installer/sali.iss` does the rest and starts her again.
 //!
 //! A release needs a tag such as `v0.4.0`, equal to `version` in Cargo.toml, and a setup named
-//! `Sali-Setup-….exe`. `release.ps1 -Publish` makes both.
+//! `Sali-Setup-….exe`. The command `release 0.5.0` makes both, on GitHub.
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;

@@ -1,4 +1,4 @@
-; Inno Setup script for Sali. `release.ps1` runs it. By hand, after `cargo build --release`:
+; Inno Setup script for Sali. `build-setup.ps1` runs it. By hand, after `cargo build --release`:
 ;   ISCC.exe /DAppVersion=0.3.0 /DAppBuild=4 installer\sali.iss
 ; Output: dist\Sali-Setup-v<version>-build-<build>.exe
 ;

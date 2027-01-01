@@ -1,0 +1,65 @@
+# Builds Sali on GitHub. `release.cmd` starts it:
+#
+#   release 0.5.0   pushes the tag v0.5.0: tests, builds and publishes a release
+#   release test    only tests and builds. The setup is then a download on the run's page
+#
+# Installed copies of Sali find the published release by themselves (src/update.rs).
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check tag matches Cargo.toml version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          if ("v$version" -ne "${{ github.ref_name }}") {
+            throw "Tag ${{ github.ref_name }} does not match Cargo.toml version $version"
+          }
+
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+          }
+
+      - name: Test, build and make the setup
+        shell: pwsh
+        run: ./build-setup.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type != 'tag'
+        with:
+          name: Sali-Setup
+          path: dist/Sali-Setup-*.exe
+          if-no-files-found: error
+
+      - name: Publish release
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = (Get-Item dist/Sali-Setup-*.exe).FullName
+          $title = 'Sali ' + '${{ github.ref_name }}'.TrimStart('v')
+          gh release create "${{ github.ref_name }}" $setup --verify-tag --title $title --notes-file release-notes.md
+          if ($LASTEXITCODE -ne 0) { throw 'The release could not be published.' }

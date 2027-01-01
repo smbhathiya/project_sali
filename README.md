@@ -135,19 +135,29 @@ measured on a 1024 x 1536 version of the picture. Her moves are in `src/ui/actin
 
 ## Make a release
 
-```powershell
-powershell -ExecutionPolicy Bypass -File .\release.ps1
+GitHub builds and publishes Sali. You need the [GitHub CLI](https://cli.github.com), signed in with
+`gh auth login`. Write what is new in `release-notes.md`, commit your work, and run this in the
+project folder:
+
+```bat
+release 0.5.0
 ```
 
-You also need [Inno Setup 6](https://jrsoftware.org/isinfo.php) for the setup. This runs the tests,
-builds the app with the next build number and puts two files in `dist`: the setup, for example
-`Sali-Setup-v0.4.0-build-5.exe`, and the app alone, `Sali-0.4.0-build-5.exe`. The version is shown in Settings and in the file's
-properties. Change `version` in `Cargo.toml` for a bigger step, such as 0.5.0. Builds made any
-other way are called "test build".
+This raises the version and build number, pushes them, and shows the progress. GitHub runs the
+tests, builds the app and its setup, and publishes the release. Every installed Sali then offers the
+update. If a test fails, nothing is published.
 
-To publish a version, raise `version` in `Cargo.toml`, write what is new in `release-notes.md`,
-commit everything and add `-Publish`. This needs the [GitHub CLI](https://cli.github.com). It pushes
-the code and creates the release, and every installed Sali then offers the update.
+To only test and build what is pushed, without publishing:
+
+```bat
+release test
+```
+
+In PowerShell, write `.\release` instead of `release`.
+
+To build the setup on your own PC, run `powershell -ExecutionPolicy Bypass -File .\build-setup.ps1`.
+It needs [Inno Setup 6](https://jrsoftware.org/isinfo.php) and puts the setup in `dist`. Builds made
+any other way are called "test build".
 
 ## Test
 
