@@ -68,16 +68,19 @@ reminder pops up in the top right corner and stays until you press **Done** or *
 
 ## Connect Claude
 
-The Claude tab uses the official Claude CLI and its own sign-in. Sali never sees your login.
+The Claude tab uses Anthropic's official Claude Code and its own sign-in. Sali never sees your login.
 
-1. Install the CLI: `winget install Anthropic.ClaudeCode`
-2. Open the Claude tab and press **Sign in**.
+1. Open the Claude tab and press **Install**. Sali runs Anthropic's
+   [own installer](https://code.claude.com/docs/en/setup), which downloads over 300 MB. If you have
+   Claude Code already, this step doesn't appear.
+2. Press **Sign in**.
 
 You need a paid Claude plan or an Anthropic Console account. If the CLI is somewhere unusual,
 set `SALI_CLAUDE` to the full path of `claude.exe`.
 
 If you want to give Sali to other people, check Anthropic's terms first: other apps may not
-offer Claude sign-in as their own feature or handle login tokens.
+offer Claude sign-in as their own feature or handle login tokens, and products that run Claude Code
+need to follow its [terms for products](https://code.claude.com/docs/en/legal-and-compliance).
 
 ## Chat with people on your network
 

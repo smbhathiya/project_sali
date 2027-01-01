@@ -46,6 +46,10 @@ jobs:
         shell: pwsh
         run: ./build-setup.ps1
 
+      - name: Try the Install button for Claude
+        if: github.ref_type != 'tag'
+        run: cargo test live_install -- --ignored
+
       - uses: actions/upload-artifact@v4
         if: github.ref_type != 'tag'
         with:

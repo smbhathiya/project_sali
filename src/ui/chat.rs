@@ -102,6 +102,16 @@ impl Chat {
         }
     }
 
+    fn install(&self, ctx: &Context) {
+        *self.connection.lock().unwrap() = Connection::Installing;
+        let (shared, ctx) = (self.connection.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let now = claude::install();
+            *shared.lock().unwrap() = now;
+            ctx.request_repaint();
+        });
+    }
+
     fn send(&mut self, ctx: &Context, text: String) {
         self.messages.push((From::You, text.clone()));
         self.stopped = false;
@@ -141,13 +151,41 @@ impl Chat {
                     });
                 });
             }
-            Connection::NotInstalled => {
-                theme::says_status(ui, c.warn, "Install Claude CLI to chat with me.");
+            Connection::Installing => {
+                theme::says_status(ui, c.warn, "Installing Claude Code…");
                 theme::card(ui, |ui| {
-                    ui.label("Monitor and Clean work right away. Install the official CLI whenever you'd like to chat.");
-                    ui.add_space(6.0);
                     ui.horizontal(|ui| {
-                        if theme::filled(ui, icon::GLOBE, "How to install", true).clicked() {
+                        ui.add(Spinner::new().size(18.0));
+                        ui.label("This can take a few minutes.");
+                    });
+                    ui.label(muted("You can close this panel. Next, you sign in."));
+                });
+            }
+            Connection::NotInstalled | Connection::InstallFailed => {
+                let failed = connection == Connection::InstallFailed;
+                let (says, text, button) = if failed {
+                    (
+                        "Claude Code wasn't installed.",
+                        "Check your internet connection and free disk space, then try again. The setup page has other ways to install it.",
+                        "Try again",
+                    )
+                } else {
+                    (
+                        "Install Claude Code to chat with me.",
+                        "I get it from Anthropic and install it for you. Then you sign in with your paid Claude plan or Console account.",
+                        "Install",
+                    )
+                };
+                theme::says_status(ui, c.warn, says);
+                theme::card(ui, |ui| {
+                    ui.label(text);
+                    ui.label(muted("The download is over 300 MB. Monitor and Clean work without it."));
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if theme::filled(ui, icon::DOWNLOAD, button, true).clicked() {
+                            self.install(ui.ctx());
+                        }
+                        if theme::subtle_button(ui, icon::GLOBE, "Setup page").clicked() {
                             ui.ctx().open_url(OpenUrl::new_tab(claude::SETUP_PAGE));
                         }
                         if theme::subtle_button(ui, icon::REFRESH, "Check again").clicked() {

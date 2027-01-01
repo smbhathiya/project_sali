@@ -26,6 +26,8 @@ Reply in short, plain sentences without Markdown, in the user's language.";
 pub enum Connection {
     Checking,
     NotInstalled,
+    Installing,
+    InstallFailed,
     SignedOut,
     Connected,
 }
@@ -76,6 +78,44 @@ pub fn check() -> Connection {
         Ok(o) if o.status.success() => Connection::Connected,
         _ => Connection::SignedOut,
     }
+}
+
+/// Run Anthropic's own installer, as their setup page describes, and wait for it to finish. It
+/// checks what it downloads and needs no administrator rights.
+pub fn install() -> Connection {
+    if !run_script("irm https://claude.ai/install.ps1 | iex") {
+        return Connection::InstallFailed;
+    }
+    match check() {
+        Connection::NotInstalled => Connection::InstallFailed,
+        now => now,
+    }
+}
+
+fn run_script(script: &str) -> bool {
+    let windows = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let status =
+        Command::new(Path::new(&windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe"))
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+            ])
+            .arg("-Command")
+            // Windows 10 may not offer TLS 1.2 by itself.
+            .arg(format!(
+                "$ErrorActionPreference = 'Stop'; [Net.ServicePointManager]::SecurityProtocol = \
+         [Net.ServicePointManager]::SecurityProtocol -bor 3072; {script}"
+            ))
+            // A newer PowerShell leaves its own module folders here, which this one can't load.
+            .env_remove("PSModulePath")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    status.is_ok_and(|s| s.success())
 }
 
 /// Open Claude's own sign-in in a console window and wait for it to finish.
@@ -234,6 +274,24 @@ mod tests {
     use crate::{bridge, monitor::Monitor, tools::Tools};
     use std::sync::mpsc::channel;
     use std::time::Duration;
+
+    #[test]
+    fn a_failed_installer_is_noticed() {
+        assert!(run_script(
+            "Get-FileHash $PSHOME\\powershell.exe | Out-Null"
+        ));
+        assert!(!run_script("exit 3"));
+        assert!(!run_script("Write-Error 'no internet'"));
+        assert!(!run_script("irm https://sali.invalid/install.ps1 | iex"));
+    }
+
+    /// GitHub runs this on a computer it throws away afterwards.
+    #[test]
+    #[ignore = "installs the Claude CLI on this PC"]
+    fn live_install() {
+        assert_eq!(check(), Connection::NotInstalled);
+        assert_eq!(install(), Connection::SignedOut);
+    }
 
     #[test]
     fn reads_the_cli_output() {
