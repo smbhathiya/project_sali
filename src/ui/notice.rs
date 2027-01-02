@@ -1,10 +1,10 @@
-//! Pop-up notifications: a small piece of the same glass, which hangs below the pill like the panel.
-//! Without the pill it is in the corner of the screen.
+//! Pop-up notifications: a small piece of the same glass. It hangs below the pill, or is the speech
+//! bubble of the girl. Without them it is in the corner of the screen.
 //! A reminder stays until you answer it. Anything else leaves by itself.
 
 use super::glass::Glass;
 use super::theme::{self, icon, strong};
-use super::{TAIL, Tail, below_or_above};
+use super::{Speaker, TAIL, Tail, place};
 use super::toolbox::Tool;
 use crate::clock;
 use crate::format::bytes;
@@ -13,7 +13,7 @@ use crate::monitor::{Snapshot, percent};
 use crate::notes::Note;
 use eframe::egui::{
     self, Align, CentralPanel, Context, Frame, Label, Layout, Margin, Pos2, Rect, Ui,
-    ViewportBuilder, ViewportId, pos2, vec2,
+    ViewportBuilder, ViewportId, vec2,
 };
 use std::collections::{BTreeSet, VecDeque};
 use std::time::Duration;
@@ -111,7 +111,7 @@ impl Notices {
         ctx: &Context,
         glass: &Glass,
         screen: Rect,
-        pill: Option<Rect>,
+        speaker: Option<Speaker>,
         due: &[&Note],
         now: i64,
     ) -> Outcome {
@@ -135,13 +135,7 @@ impl Notices {
         }
         let waiting = due.len() + self.news.len() - 1;
         let size = vec2(WIDTH, self.height);
-        let (at, tail) = match pill {
-            Some(pill) => {
-                let (at, tail) = below_or_above(pill, size, screen);
-                (at, Some(tail))
-            }
-            None => (pos2(screen.right() - WIDTH, screen.top()), None),
-        };
+        let (at, tail) = place(speaker, size, screen);
         let height = &mut self.height;
         let shown = hang(ctx, glass, "notice", at, tail, height, |ui| {
             let found = match due.first() {

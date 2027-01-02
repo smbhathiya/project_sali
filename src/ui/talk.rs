@@ -1,6 +1,7 @@
-//! A talk through the pill: what Sali hears and answers hangs below it, without the panel.
+//! A talk without the panel: what Sali hears and answers hangs below the pill, or is the speech
+//! bubble of the girl.
 
-use super::below_or_above;
+use super::Speaker;
 use super::chat::Talk;
 use super::glass::Glass;
 use super::notice::{WIDTH, hang};
@@ -43,12 +44,12 @@ impl Card {
         ctx: &Context,
         glass: &Glass,
         screen: Rect,
-        pill: Rect,
+        speaker: Speaker,
         talk: &Talk,
         microphone: bool,
         level: f32,
     ) -> (Option<Pressed>, bool) {
-        let (at, tail) = below_or_above(pill, vec2(WIDTH, self.height), screen);
+        let (at, tail) = speaker.place(vec2(WIDTH, self.height), screen);
         let name = self.name;
         let shown = hang(ctx, glass, "talk", at, Some(tail), &mut self.height, |ui| {
             content(ui, name, talk, microphone, level)

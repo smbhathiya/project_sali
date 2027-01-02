@@ -18,3 +18,4 @@ Sali is a small desktop companion for Windows.
 - **Choose by picture.** Settings, under Companion, shows a picture of Nova, Sali and Molly. Nova is the new name of the pill.
 - **Sali keeps her size** when she sits, falls or is carried.
 - **Make the girls smaller or bigger** in Settings, under Companion.
+- **The girls tell you the news.** Messages, reminders, warnings and updates now come as a speech bubble from Sali or Molly. With Nova they appear below the pill.

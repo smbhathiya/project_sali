@@ -225,6 +225,16 @@ impl Avatar {
             }
     }
 
+    /// How far her hair reaches to each side of her mouth.
+    pub fn head(&self) -> f32 {
+        70.0 * self.scale()
+    }
+
+    /// Doesn't sit down or stand up while you read what she says, so that it stays in its place.
+    pub fn keep_still(&mut self, now: f64) {
+        self.next_posture_shift = self.next_posture_shift.max(now + 3.0);
+    }
+
     pub fn in_air(&self) -> bool {
         self.carrying || self.falling
     }

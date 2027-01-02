@@ -205,6 +205,8 @@ pub struct App {
     notices: notice::Notices,
     watch: notice::Watch,
     talk: talk::Card,
+    /// The girl moves her mouth until then, because she tells you some news.
+    tells_until: f64,
     update: update::Update,
     /// Unread LAN messages that Sali has already pointed out.
     unread: usize,
@@ -374,6 +376,7 @@ impl App {
             draft: Default::default(),
             notices: Default::default(),
             watch: Default::default(),
+            tells_until: 0.0,
             talk: Default::default(),
             update: Default::default(),
             unread: 0,
@@ -457,7 +460,8 @@ impl App {
         }
     }
 
-    /// Shows reminders and news below the pill, or in the corner of the screen Sali is on.
+    /// Shows reminders and news below the pill, or as a speech bubble of the girl. While neither is
+    /// there, they come in the corner of the screen.
     fn notify(&mut self, ctx: &Context, win: Option<Rect>, now: f64) {
         // Reminders must come even while nothing else makes the app draw.
         ctx.request_repaint_after(Duration::from_secs(5));
@@ -481,27 +485,20 @@ impl App {
             return;
         }
         let area = screen(ctx, win.map_or(Pos2::ZERO, |w| w.center()));
-        let liquid = self.shown && self.mode == AvatarMode::Liquid;
-        let docked = self.panel && self.panel_at.is_none();
-        let taken = liquid && (docked || self.ears.asking || self.chat.talk().is_some());
-        if taken && due.is_empty() {
-            // The place below the pill is taken. News waits until it is free.
+        let docked = self.beside_her();
+        let talks = self.shown && !self.panel && (self.ears.asking || self.chat.talk().is_some());
+        let waits = talks || (self.shown && docked && self.mode == AvatarMode::Liquid);
+        if waits && due.is_empty() {
+            // Their place is taken. News waits until it is free.
             self.notices.hold();
             return;
         }
-        let pill = win
-            .filter(|_| liquid && !taken)
-            .map(|w| Rect::from_center_size(w.center(), self.liquid.pill_size()));
-        let out = self.notices.show(ctx, &self.glass, area, pill, &due, minute);
+        let speaker = win.filter(|_| self.shown && !docked && !talks).map(|w| self.speaker(w));
+        let out = self.notices.show(ctx, &self.glass, area, speaker, &due, minute);
         if !self.notices.is_showing() && self.update.has_card() {
             let size = vec2(notice::WIDTH, self.update.height);
-            let (at, tail) = match pill {
-                Some(pill) => {
-                    let (at, tail) = below_or_above(pill, size, area);
-                    (at, Some(tail))
-                }
-                None => (pos2(area.right() - size.x, area.top()), None),
-            };
+            let (at, tail) = place(speaker, size, area);
+            self.avatar.keep_still(now);
             if self.update.card(ctx, &self.glass, at, tail) {
                 self.clean_frames = self.clean_frames.max(4);
             }
@@ -509,8 +506,12 @@ impl App {
         if out.reshaped {
             self.clean_frames = self.clean_frames.max(4);
         }
+        if self.notices.is_showing() {
+            self.avatar.keep_still(now);
+        }
         if out.appeared {
             self.greet(now);
+            self.tells_until = now + 2.6;
             if alerts.sound {
                 windows::chime();
             }
@@ -573,17 +574,22 @@ impl App {
         }
     }
 
-    /// The pill or the girl on the screen, if nothing hangs there that belongs to the panel.
-    fn free_pill(&self, win: Option<Rect>) -> Option<Rect> {
-        let win = win.filter(|_| self.shown && !self.panel)?;
-        Some(match self.mode {
-            AvatarMode::Liquid => Rect::from_center_size(win.center(), self.liquid.pill_size()),
-            AvatarMode::Girl(_) => {
-                let body = self.avatar.body();
-                let foot = win.center_bottom();
-                Rect::from_min_max(foot - vec2(body.x * 0.5, body.y), foot + vec2(body.x * 0.5, 0.0))
+    /// Where a pop-up comes from, for the companion in the window `win`.
+    fn speaker(&self, win: Rect) -> Speaker {
+        match self.mode {
+            AvatarMode::Liquid => {
+                Speaker::Pill(Rect::from_center_size(win.center(), self.liquid.pill_size()))
             }
-        })
+            AvatarMode::Girl(_) => Speaker::Mouth {
+                at: win.center_bottom() - vec2(0.0, self.avatar.mouth_above_feet()),
+                head: self.avatar.head(),
+            },
+        }
+    }
+
+    /// The same, if the panel isn't open.
+    fn free_speaker(&self, win: Option<Rect>) -> Option<Speaker> {
+        win.filter(|_| self.shown && !self.panel).map(|w| self.speaker(w))
     }
 
     fn press_microphone(&mut self, ctx: &Context) {
@@ -593,21 +599,23 @@ impl App {
         }
     }
 
-    /// Shows a talk through the pill below it.
+    /// Shows a talk below the pill, or as a speech bubble of the girl.
     fn show_talk(&mut self, ctx: &Context, win: Option<Rect>) {
-        if let (Some(pill), true) = (self.free_pill(win), self.ears.asking) {
-            let area = screen(ctx, pill.center());
-            let (at, tail) = below_or_above(pill, vec2(notice::WIDTH, self.ears.height), area);
+        if let (Some(speaker), true) = (self.free_speaker(win), self.ears.asking) {
+            let area = screen(ctx, speaker.center());
+            let (at, tail) = speaker.place(vec2(notice::WIDTH, self.ears.height), area);
+            self.avatar.keep_still(ctx.input(|i| i.time));
             if self.ears.card(ctx, &self.glass, at, tail) {
                 self.clean_frames = self.clean_frames.max(4);
             }
             return;
         }
-        let (Some(pill), Some(talk)) = (self.free_pill(win), self.chat.talk()) else {
+        let (Some(speaker), Some(talk)) = (self.free_speaker(win), self.chat.talk()) else {
             return;
         };
-        let area = screen(ctx, pill.center());
-        let (pressed, reshaped) = self.talk.show(ctx, &self.glass, area, pill, &talk, self.chat.can_listen(), self.chat.level());
+        let area = screen(ctx, speaker.center());
+        self.avatar.keep_still(ctx.input(|i| i.time));
+        let (pressed, reshaped) = self.talk.show(ctx, &self.glass, area, speaker, &talk, self.chat.can_listen(), self.chat.level());
         if reshaped {
             self.clean_frames = self.clean_frames.max(4);
         }
@@ -1211,7 +1219,7 @@ impl eframe::App for App {
             resting: !self.beside_her(),
             thinking: self.chat.thinking() && !talking,
             asking: self.tools.approvals.pending().is_some(),
-            talking,
+            talking: talking || now < self.tells_until,
             listening: self.chat.listening(),
             worry: self.worry(),
             sleepy: clock::is_late(clock::now()),
@@ -1356,6 +1364,51 @@ fn avatar_on_floor(at: Pos2, size: Vec2, edge: f32, screen: Rect) -> Pos2 {
     pos2(at.x.clamp(min_x, max_x), screen.bottom() - size.y)
 }
 
+/// Whom a pop-up belongs to, and where that is on the screen.
+#[derive(Clone, Copy)]
+enum Speaker {
+    Pill(Rect),
+    /// A girl's mouth, and how far her hair reaches to each side of it.
+    Mouth { at: Pos2, head: f32 },
+}
+
+impl Speaker {
+    fn center(self) -> Pos2 {
+        match self {
+            Self::Pill(pill) => pill.center(),
+            Self::Mouth { at, .. } => at,
+        }
+    }
+
+    /// Below the pill, or beside her head like a speech bubble.
+    fn place(self, size: Vec2, screen: Rect) -> (Pos2, Tail) {
+        let (at, head) = match self {
+            Self::Pill(pill) => return below_or_above(pill, size, screen),
+            Self::Mouth { at, head } => (at, head),
+        };
+        let y = (at.y - size.y * 0.55)
+            .min(screen.bottom() - size.y - 4.0)
+            .max(screen.top() + 4.0);
+        let left = at.x - head - size.x;
+        if left >= screen.left() {
+            (pos2(left, y), Tail::Right(at.y - y))
+        } else {
+            (pos2(at.x + head, y), Tail::Left(at.y - y))
+        }
+    }
+}
+
+/// Without a companion, a pop-up is in the top right corner.
+fn place(speaker: Option<Speaker>, size: Vec2, screen: Rect) -> (Pos2, Option<Tail>) {
+    match speaker {
+        Some(speaker) => {
+            let (at, tail) = speaker.place(size, screen);
+            (at, Some(tail))
+        }
+        None => (pos2(screen.right() - size.x, screen.top()), None),
+    }
+}
+
 /// Docks the panel, or a pop-up, directly below (or above) the Top-Center Liquid Pill.
 fn below_or_above(pill: Rect, size: Vec2, screen: Rect) -> (Pos2, Tail) {
     let x = (pill.center().x - size.x * 0.5)
@@ -1454,6 +1507,25 @@ mod tests {
         let low = pill.translate(vec2(0.0, 1000.0 - pill.bottom()));
         let (at, tail) = below_or_above(low, size, screen);
         assert!(matches!(tail, Tail::Bottom(_)) && at.y + size.y <= low.top());
+    }
+
+    #[test]
+    fn her_speech_bubble_points_at_her_mouth_and_stays_on_screen() {
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1040.0));
+        for height in [110.0, 300.0] {
+            let size = vec2(notice::WIDTH, height);
+            for mouth in [pos2(1850.0, 780.0), pos2(60.0, 780.0), pos2(900.0, 950.0), pos2(900.0, 30.0)] {
+                let girl = Speaker::Mouth { at: mouth, head: 60.0 };
+                let (at, tail) = girl.place(size, screen);
+                let bubble = Rect::from_min_size(at, size);
+                assert!(screen.contains_rect(bubble), "{mouth:?}");
+                let (_, tip) = tail.ends(bubble);
+                assert!((tip.x - mouth.x).abs() < 70.0, "{mouth:?}");
+                assert_eq!(matches!(tail, Tail::Right(_)), bubble.right() < mouth.x);
+            }
+        }
+        let (at, tail) = place(None, vec2(notice::WIDTH, 130.0), screen);
+        assert!(tail.is_none() && at == pos2(1920.0 - notice::WIDTH, 0.0));
     }
 
     #[test]
