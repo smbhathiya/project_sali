@@ -32,7 +32,8 @@ uniform vec2 hair;          // spring-pendulum sway for bun & loose side curls
 
 uniform float has_face;
 uniform vec2 face_rot;      // precomputed (cos(face_angle), sin(face_angle))
-uniform vec2 eye_bias;      // pre-drawn iris gaze direction in this artwork (-1..1)
+uniform vec2 eye_bias;      // painted gaze of this picture, or where a drawn iris rests
+uniform float iris;         // size of the iris to draw, 0 where the picture has its own
 uniform vec4 eyes[2];       // centre (xy), half size (zw)
 uniform vec4 mouth;         // centre (xy), half size (zw)
 uniform float blink;        // 0 open .. 1 closed
@@ -58,6 +59,24 @@ vec4 pick(vec2 q) {
     if (t != clamp(t, 0.0, 1.0)) return vec4(0.0);
     // Assets are 640 x 960 (640 / 1024 = 0.625); explicit LOD avoids warp mipmap seams.
     return textureLod(art, t, max(log2(pixel / scale * 0.625), 0.0));
+}
+
+// A round brown iris. `d` is the place in it, 1 at its rim, and `aa` the size of a pixel there.
+vec4 iris_color(vec2 d, float aa) {
+    float r = length(d);
+    float a = atan(d.y, d.x);
+    // Light falls in from above and glows at the bottom, as in a glass ball.
+    float glow = smoothstep(-0.7, 0.95, d.y);
+    float rays = 0.5 + 0.5 * sin(a * 23.0 + sin(a * 7.0) * 2.0);
+    vec3 c = mix(vec3(0.235, 0.110, 0.055), vec3(0.590, 0.330, 0.150), glow);
+    c *= 0.93 + 0.12 * rays * smoothstep(0.55, 0.75, r);
+    c = mix(c, vec3(0.120, 0.050, 0.030), smoothstep(0.80, 0.97, r));
+    c = mix(vec3(0.030, 0.016, 0.014), c, smoothstep(0.60 - aa, 0.67 + aa, r));
+    vec2 g = (d - vec2(0.30, -0.38)) / vec2(0.17, 0.155);
+    c = mix(c, vec3(0.97, 0.97, 1.0), 1.0 - smoothstep(0.75, 1.15 + aa * 3.0, length(g)));
+    g = (d - vec2(-0.30, 0.36)) / vec2(0.15, 0.10);
+    c += vec3(0.16, 0.10, 0.06) * exp(-dot(g, g));
+    return vec4(c, 1.0 - smoothstep(1.0 - aa, 1.0 + aa, r));
 }
 
 // How much of a lash is at `e`, in half sizes of the eye from its middle.
@@ -217,6 +236,8 @@ vec4 sali(vec2 p) {
     float lid = 0.0;
     vec3 lid_rgb = vec3(0.0);
     float lash = 0.0;
+    vec4 ball = vec4(0.0);
+    float ball_shade = 1.0;
 
     // Eyes: the irises follow `look`, with a wet glint, and the lids close over them.
     for (int i = 0; i < 2; i++) {
@@ -240,7 +261,21 @@ vec4 sali(vec2 p) {
         vec2 gp = (e - (vec2(-0.22, -0.24) + eye_shift * 0.45)) / vec2(0.11, 0.09);
         corneal_glint = max(corneal_glint, exp(-dot(gp, gp) * 2.2) * socket * (1.0 - smoothstep(0.15, 0.55, blink)));
 
-        if (r < 1.0 && open_eye > 0.01) {
+        if (iris > 0.0) {
+            // Both eyes look the same way. The far eye of a turned head is seen narrower.
+            float narrow = pow(min(eyes[i].z / max(eyes[0].z, eyes[1].z), 1.0), 0.7);
+            vec2 rest = eye_bias + clamp(look, vec2(-1.0), vec2(1.0)) * vec2(0.24, 0.17);
+            float size = iris * eyes[i].w;
+            vec2 d = (e - rest) * eyes[i].zw / (size * vec2(narrow, 1.0));
+            vec4 drawn = iris_color(d, max(pixel / scale / size, 0.02) * 0.75);
+            if (r < 1.7) {
+                ball = drawn;
+                // The upper lid and its lashes throw a shadow on the eyeball.
+                float top = -0.86 * sqrt(max(1.0 - e.x * e.x / 1.1, 0.0));
+                ball_shade = mix(0.58, 1.0, smoothstep(0.0, 0.42, e.y - top));
+            }
+            corneal_glint = 0.0;
+        } else if (r < 1.0 && open_eye > 0.01) {
             float inside = 1.0 - r;
             q -= apply_rot(back_cs, eye_shift * eyes[i].zw) * (inside * inside);
         }
@@ -254,14 +289,16 @@ vec4 sali(vec2 p) {
             float down = min(blink / 0.84, 1.0);
             float lid_y = mix(-1.06, 0.58, down) * round_eye;
             // Wider on the outside, where the painted lashes sweep out.
-            vec2 wide = (e - vec2(0.0, 0.04)) / vec2(mix(1.44, 1.32, smoothstep(-0.9, 0.3, e.x * side)), e.y < 0.0 ? 1.43 : 1.66);
+            vec2 wide = (e - vec2(0.0, 0.04)) / vec2(mix(1.44, 1.32, smoothstep(-0.9, 0.3, e.x * side)), e.y < 0.0 ? 1.52 : 1.66);
             float around = 1.0 - smoothstep(0.84, 1.05, length(wide));
             // The lower lid rises to meet it, so the eye never looks see-through.
             float shut = smoothstep(0.60, 0.98, down);
             float low_y = mix(1.45, 0.50, shut) * max(round_eye, 0.35);
             float below = smoothstep(low_y - edge, low_y + edge, e.y) * smoothstep(0.50, 0.65, down);
             float above = 1.0 - smoothstep(lid_y - edge, lid_y + edge, e.y);
-            float cover = around * max(max(above, below), smoothstep(0.90, 1.0, down)) * smoothstep(0.015, 0.14, blink);
+            // The painted lashes beside the eye go as soon as the lid comes down.
+            float beside = smoothstep(0.96, 1.08, -e.x * side) * smoothstep(0.25, 0.45, down);
+            float cover = around * max(max(above, below), max(beside, smoothstep(0.90, 1.0, down))) * smoothstep(0.015, 0.14, blink);
 
             // Her own skin from all around the eye, the nearest the most, so that no edge shows.
             // Hair, eyebrows and lashes are left out.
@@ -350,6 +387,12 @@ vec4 sali(vec2 p) {
     }
 
     vec4 c = pick(q);
+    if (iris > 0.0) {
+        // Only the white of an eye is this grey, so lids and lashes stay in front.
+        float white = smoothstep(0.72, 0.84, c.b / max(c.r, 0.01)) * smoothstep(0.10, 0.30, c.r);
+        vec3 eyeball = mix(c.rgb, ball.rgb * c.a, ball.a) * ball_shade;
+        c.rgb = mix(c.rgb, eyeball, white);
+    }
     // Warm subsurface rosy cheek blush (masked strictly to warm skin so hair strands stay brown).
     if (blush > 0.01 && cheek_blush > 0.005) {
         float skin_mask = smoothstep(0.35, 0.62, c.r - c.b * 0.45)
