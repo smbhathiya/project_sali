@@ -67,7 +67,8 @@ Write a note in the Notes tab and choose when to be reminded, or **No** for a pl
 reminder pops up and stays until you press **Done** or **In 10 minutes**.
 
 - Reminders, messages, warnings and updates appear below Nova, or as a speech bubble of Sali or
-  Molly. If none of them is on the screen, or the panel is open beside them, look in the top right corner.
+  Molly. If none of them is on the screen, or the panel is open beside a girl, they are in the top right
+  corner. While the panel hangs below Nova, only reminders come there; the rest waits.
 - Reminders need Sali to be running. One that was missed shows the next time you start her.
 - New messages from people, nearly full memory or disks, a low battery and a processor that is
   busy for long pop up too, with a button that helps, such as **Boost now**. Settings turns these

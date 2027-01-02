@@ -39,7 +39,7 @@ impl Default for Card {
 
 impl Card {
     /// Gives what was pressed, and whether the window changed.
-    pub fn show(
+    pub(super) fn show(
         &mut self,
         ctx: &Context,
         glass: &Glass,
