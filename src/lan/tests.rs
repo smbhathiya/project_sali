@@ -15,14 +15,20 @@ fn config() -> Config {
         targets: Vec::new,
         every: Duration::from_secs(60),
         downloads: PathBuf::new(),
+        shut: false,
     }
 }
 
 fn node(name: &str) -> Node {
+    node_with(name, false)
+}
+
+fn node_with(name: &str, shut: bool) -> Node {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("chats.dat");
     let config = Config {
         downloads: folder.path().join("got"),
+        shut,
         ..config()
     };
     let lan = Lan::open(file.clone(), config, || {}).unwrap();
@@ -589,7 +595,7 @@ fn going_offline_is_seen_at_once_and_keeps_the_chats() {
 
     b.lan.start("Bimal");
     a.sees(&b);
-    a.lan.left(b.key(), old);
+    a.lan.left(&a.session(), b.key(), old);
     assert!(a.online(b.key()), "a late farewell changes nothing");
 }
 
@@ -598,4 +604,189 @@ fn chat_that_was_never_on_is_new() {
     let folder = tempfile::tempdir().unwrap();
     let lan = Lan::open(folder.path().join("chats.dat"), config(), || {}).unwrap();
     assert!(lan.read(State::is_new));
+}
+
+/// The firewall of one PC refuses every call, but that PC can call the others.
+#[test]
+fn a_pc_that_refuses_calls_gets_replies_and_files() {
+    let (a, b) = (node("Amal"), node_with("Bimal", true));
+    let (to_a, to_b) = (To::Person(a.key()), To::Person(b.key()));
+    // Amal can't reach Bimal, and so doesn't see him.
+    a.lan.noticed(&a.session(), b.key(), b.at());
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(!a.online(b.key()));
+    b.sees(&a);
+    b.lan.send(to_a, "do you get this?").unwrap();
+    until("it arrives", || a.texts(to_b).len() == 1);
+    // At once, while his line isn't open yet.
+    a.lan.send(to_b, "yes, and you?").unwrap();
+    until("the reply arrives", || b.texts(to_a).len() == 2);
+    until("Amal knows", || a.last(to_b).waiting.is_empty());
+    assert!(a.last(to_b).missing.is_empty() && a.online(b.key()));
+
+    assert!(a.session().doors.has_line(b.key()));
+    for i in 0..10 {
+        a.lan.send(to_b, &format!("number {i}")).unwrap();
+    }
+    until("all arrive", || b.texts(to_a).len() == 12);
+    assert_eq!(b.texts(to_a), a.texts(to_b));
+    // Only the line, without saving messages: how long that takes depends on the disk.
+    let began = Instant::now();
+    for _ in 0..10 {
+        let link = a.lan.dial(&a.session(), b.key(), b.at(), false).unwrap();
+        assert_eq!(link.peer, b.key());
+    }
+    let took = began.elapsed();
+    println!("ten rings: {took:?}");
+    assert!(took < Duration::from_secs(3), "the line is fast: {took:?}");
+
+    // Files both ways.
+    let file = a.file("to-bimal.bin", 2_000_000);
+    a.lan.send_files(to_b, std::slice::from_ref(&file)).unwrap();
+    until("the offer arrives", || b.texts(to_a).len() == 13);
+    b.accepts(to_a, &a);
+    assert_eq!(b.finishes(to_a).state, Progressing::Saved);
+    let file = b.file("to-amal.bin", 2_000_000);
+    b.lan.send_files(to_a, std::slice::from_ref(&file)).unwrap();
+    until("the offer arrives", || a.texts(to_b).len() == 14);
+    a.accepts(to_b, &b);
+    let got = a.finishes(to_b);
+    assert_eq!(got.state, Progressing::Saved);
+    assert!(std::fs::read(got.path.unwrap()).unwrap() == std::fs::read(&file).unwrap());
+
+    // Going offline is seen at once, in both directions.
+    a.lan.stop();
+    until("Bimal sees it", || !b.online(a.key()));
+    a.lan.start("Amal");
+    b.sees(&a);
+    b.lan.stop();
+    until("Amal sees it", || !a.online(b.key()));
+}
+
+#[test]
+fn a_line_is_only_kept_when_needed_and_ends_when_blocked() {
+    let (a, b, shut) = (node("Amal"), node("Bimal"), node_with("Shan", true));
+    a.sees(&b);
+    shut.sees(&a);
+    until("the line opens", || a.session().doors.has_line(shut.key()));
+    assert!(!a.session().doors.has_line(b.key()) && !b.session().doors.has_line(a.key()));
+    assert_eq!(a.session().calls.load(SeqCst), 0, "a line takes no place");
+    a.lan.set_blocked(shut.key(), true);
+    until("the line ends", || !a.session().doors.has_line(shut.key()));
+    assert!(!a.online(shut.key()));
+    shut.lan.send(To::Person(a.key()), "hello?").unwrap();
+    until("it fails", || shut.last(To::Person(a.key())).missing.len() == 1);
+}
+
+#[test]
+fn nobody_can_answer_for_somebody_else() {
+    let (a, shut, liar) = (node("Amal"), node_with("Shan", true), node("Liar"));
+    shut.sees(&a);
+    let session = a.session();
+    until("the line opens", || session.doors.has_line(shut.key()));
+    let mut wire = liar.lan.wire(&liar.session(), false);
+    wire.answers = Some("00".into());
+    assert!(liar.lan.talk(&liar.session(), a.key(), a.at(), &wire).is_err());
+    a.lan.send(To::Person(shut.key()), "still works").unwrap();
+    until("it arrives", || shut.texts(To::Person(a.key())).len() == 1);
+}
+
+#[test]
+fn lost_announcements_alone_make_nobody_offline() {
+    let quick = |name: &str| {
+        let folder = tempfile::tempdir().unwrap();
+        let config = Config {
+            every: Duration::from_millis(500),
+            ..config()
+        };
+        let file = folder.path().join("chats.dat");
+        let lan = Lan::open(file.clone(), config, || {}).unwrap();
+        lan.start(name);
+        Node { lan, _folder: folder, file }
+    };
+    // Nothing is announced here at all.
+    let (a, b) = (quick("Amal"), quick("Bimal"));
+    a.sees(&b);
+    // Longer than it takes to forget somebody.
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(a.online(b.key()) && b.online(a.key()));
+    }
+    // But a PC that is really gone is noticed.
+    b.lan.end_session();
+    until("Amal notices", || !a.online(b.key()));
+}
+
+#[test]
+fn old_profiles_leave_and_chats_can_be_deleted() {
+    let (a, old, friend, bad) = (node("Amal"), node("Nimal"), node("Bimal"), node("Mal"));
+    for other in [&old, &friend, &bad] {
+        a.sees(other);
+    }
+    let to_friend = To::Person(friend.key());
+    a.lan.send(to_friend, "hello").unwrap();
+    until("it arrives", || friend.texts(To::Person(a.key())).len() == 1);
+    until("it is delivered", || a.last(to_friend).waiting.is_empty());
+    a.lan.set_blocked(bad.key(), true);
+    let shown = |lan: &Lan| {
+        lan.read(|s| {
+            let all = s.people.iter().filter(|p| p.is_shown());
+            let mut names: Vec<_> = all.map(|p| p.name.clone()).collect();
+            names.sort();
+            names
+        })
+    };
+    assert_eq!(shown(&a.lan), ["Bimal", "Mal", "Nimal"]);
+    // Nimal removes Sali, and nobody ever wrote to him.
+    old.lan.stop();
+    until("he leaves", || !a.online(old.key()));
+    assert_eq!(shown(&a.lan), ["Bimal", "Mal"]);
+    a.lan.stop();
+    let again = Lan::open(a.file.clone(), config(), || {}).unwrap();
+    assert!(again.read(|s| s.person(old.key()).is_none()));
+    assert!(again.read(|s| s.person(bad.key()).unwrap().blocked));
+
+    again.delete(friend.key());
+    assert_eq!(shown(&again), ["Mal"]);
+    // A block stays, or it would end without a word.
+    again.delete(bad.key());
+    assert!(again.read(|s| s.person(bad.key()).unwrap().blocked));
+    assert_eq!(friend.texts(To::Person(a.key())), ["hello"], "their copy stays");
+}
+
+#[test]
+fn a_deleted_person_can_write_again() {
+    let (a, b) = (node("Amal"), node("Bimal"));
+    a.sees(&b);
+    let (to_a, to_b) = (To::Person(a.key()), To::Person(b.key()));
+    b.lan.send(to_a, "one").unwrap();
+    until("it arrives", || a.texts(to_b) == ["one"]);
+    a.lan.delete(b.key());
+    // He is online, so he may be in the list again, as somebody new.
+    assert!(a.texts(to_b).is_empty() && a.lan.read(|s| s.unread() == 0));
+    b.lan.send(to_a, "two").unwrap();
+    until("it arrives", || a.texts(to_b) == ["two"]);
+}
+
+#[test]
+fn a_slow_disk_keeps_nobody_from_reading() {
+    let (a, b) = (node("Amal"), node("Bimal"));
+    a.sees(&b);
+    let disk = a.lan.0.saved.lock().unwrap();
+    let changes: Vec<_> = (0..5)
+        .map(|i| {
+            let lan = a.lan.clone();
+            std::thread::spawn(move || lan.send(To::Everyone, &format!("number {i}")).unwrap())
+        })
+        .collect();
+    // All five wait for the disk, and can be seen already.
+    until("they show", || a.texts(To::Everyone).len() == 5);
+    assert!(changes.iter().all(|c| !c.is_finished()));
+    drop(disk);
+    changes.into_iter().for_each(|c| c.join().unwrap());
+    let shown = a.texts(To::Everyone);
+    a.lan.stop();
+    let again = Lan::open(a.file.clone(), config(), || {}).unwrap();
+    let saved = again.read(|s| s.everyone.messages.iter().map(|m| m.text.clone()).collect::<Vec<_>>());
+    assert_eq!(saved, shown, "nothing is lost, whoever writes last");
 }

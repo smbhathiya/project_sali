@@ -4,6 +4,7 @@
 //! that key and a port. Names and messages travel over encrypted connections, straight from
 //! one PC to the other. A message to everyone is sent to each person separately.
 
+mod door;
 mod files;
 mod link;
 mod look;
@@ -135,6 +136,12 @@ impl Person {
     pub fn online(&self) -> bool {
         self.online.is_some()
     }
+
+    /// Somebody who left without a single message is not worth a place in the list. They may
+    /// have installed Sali again, and then they are a new person here.
+    pub fn is_shown(&self) -> bool {
+        self.online() || self.blocked || self.checked || !self.chat.messages.is_empty()
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -262,6 +269,19 @@ struct Wire {
     /// This person goes offline now. Older versions ignore it, and notice the silence.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     leaving: bool,
+    /// Nobody called the sender yet: please do, to see whether it works. Older versions ignore
+    /// this and everything below.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    call_me: bool,
+    /// This connection stays open, for somebody who can't be called. See `door`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    line: bool,
+    /// On a line: call back, and say this word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ring: Option<String>,
+    /// The word, from the one who was rung.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answers: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -319,6 +339,9 @@ pub struct Config {
     every: Duration,
     /// Where received files go.
     downloads: PathBuf,
+    /// As if a firewall refused every call.
+    #[cfg(test)]
+    shut: bool,
 }
 
 impl Default for Config {
@@ -329,6 +352,8 @@ impl Default for Config {
             targets: networks,
             every: Duration::from_secs(5),
             downloads: crate::shell::downloads().unwrap_or_default().join("Sali"),
+            #[cfg(test)]
+            shut: false,
         }
     }
 }
@@ -344,10 +369,15 @@ struct Session {
     greeting: Mutex<HashSet<Key>>,
     queues: Mutex<HashMap<Key, Sender<Job>>>,
     recent: Mutex<HashMap<Key, VecDeque<Instant>>>,
+    doors: door::Doors,
 }
 
 struct Inner {
     state: Mutex<State>,
+    /// How often something changed.
+    changes: AtomicUsize,
+    /// Which of those changes is on the disk. Locked while writing.
+    saved: Mutex<usize>,
     session: Mutex<Option<Arc<Session>>>,
     file: PathBuf,
     config: Config,
@@ -370,6 +400,7 @@ impl Lan {
             Some(data) => {
                 let mut state: State = serde_json::from_slice(&data)?;
                 state.give_up_waiting();
+                state.people.retain(Person::is_shown);
                 state
             }
             None => {
@@ -390,6 +421,8 @@ impl Lan {
         let (on, name) = (state.on, state.name.clone());
         let lan = Self(Arc::new(Inner {
             state: Mutex::new(state),
+            changes: AtomicUsize::new(0),
+            saved: Mutex::new(0),
             session: Mutex::new(None),
             file,
             config,
@@ -412,16 +445,23 @@ impl Lan {
     }
 
     /// Change something, save it and redraw.
+    /// Changes something, and returns when it is on the disk. A disk can take long, so nobody
+    /// who only wants to look has to wait for it.
     fn change<R>(&self, edit: impl FnOnce(&mut State) -> R) -> R {
         let mut state = self.state();
         let result = edit(&mut state);
-        let saved = serde_json::to_vec(&*state)
-            .map_err(Into::into)
-            .and_then(|data| vault::write(&self.0.file, &data));
-        if let Err(e) = saved {
-            state.problem = Some(format!("Your chats couldn't be saved: {e}"));
-        }
+        let data = serde_json::to_vec(&*state);
+        let number = self.0.changes.fetch_add(1, SeqCst) + 1;
         drop(state);
+        let mut saved = self.0.saved.lock().unwrap();
+        // Somebody who came later may have written this change with their own.
+        if *saved < number {
+            match data.map_err(Into::into).and_then(|d| vault::write(&self.0.file, &d)) {
+                Ok(()) => *saved = number,
+                Err(e) => self.state().problem = Some(format!("Your chats couldn't be saved: {e}")),
+            }
+        }
+        drop(saved);
         (self.0.wake)();
         result
     }
@@ -526,6 +566,7 @@ impl Lan {
             greeting: Default::default(),
             queues: Default::default(),
             recent: Default::default(),
+            doors: Default::default(),
         });
         *self.0.session.lock().unwrap() = Some(session.clone());
         let (lan, s) = (self.clone(), session.clone());
@@ -542,6 +583,7 @@ impl Lan {
         hello.extend(session.port.to_be_bytes());
         let every = self.0.config.every;
         let mut announced: Option<Instant> = None;
+        let mut answered: HashMap<IpAddr, Instant> = HashMap::new();
         let mut buffer = [0; 64];
         while !session.stop.load(SeqCst) {
             if announced.is_none_or(|t| t.elapsed() >= every) {
@@ -549,7 +591,7 @@ impl Lan {
                     let _ = socket.send_to(&hello, target);
                 }
                 announced = Some(Instant::now());
-                self.forget_silent(every * 3 + Duration::from_secs(1));
+                self.forget_silent(session, every * 2, every * 3 + Duration::from_secs(1));
             }
             let Ok((length, from)) = socket.recv_from(&mut buffer) else {
                 continue;
@@ -558,18 +600,33 @@ impl Lan {
                 continue;
             }
             let key = Key(buffer[5..37].try_into().unwrap());
+            // Also straight back to them: a firewall that stops announcements lets answers in.
+            if answered.get(&from.ip()).is_none_or(|t| t.elapsed() >= every * 4 / 5) {
+                answered.retain(|_, t| t.elapsed() < every);
+                if answered.len() < MOST_PEOPLE {
+                    answered.insert(from.ip(), Instant::now());
+                    let _ = socket.send_to(&hello, from);
+                }
+            }
             let port = u16::from_be_bytes([buffer[37], buffer[38]]);
             self.noticed(session, key, SocketAddr::new(from.ip(), port));
         }
     }
 
-    fn forget_silent(&self, limit: Duration) {
+    /// Asks those who are silent for a while. Their announcements may only not get here.
+    fn forget_silent(&self, session: &Arc<Session>, ask: Duration, limit: Duration) {
         let mut gone = false;
+        let mut silent = vec![];
         for p in &mut self.state().people {
             if p.online.as_ref().is_some_and(|o| o.seen.elapsed() > limit) {
                 p.online = None;
                 gone = true;
+            } else if let Some(o) = p.online.as_ref().filter(|o| o.seen.elapsed() > ask) {
+                silent.push((p.key, o.at));
             }
+        }
+        for (key, at) in silent {
+            self.greet(session, key, at);
         }
         if gone {
             (self.0.wake)();
@@ -595,6 +652,11 @@ impl Lan {
                 }
             }
         }
+        self.greet(session, key, at);
+    }
+
+    /// Says hello in the background.
+    fn greet(&self, session: &Arc<Session>, key: Key, at: SocketAddr) {
         let mut greeting = session.greeting.lock().unwrap();
         if greeting.len() >= 16 || !greeting.insert(key) {
             return;
@@ -619,6 +681,10 @@ impl Lan {
             ready: None,
             declined: None,
             leaving: false,
+            call_me: false,
+            line: false,
+            ring: None,
+            answers: None,
         }
     }
 
@@ -636,10 +702,8 @@ impl Lan {
         at: SocketAddr,
         wire: &Wire,
     ) -> Result<(Link<TcpStream>, Wire)> {
-        let stream = TcpStream::connect_timeout(&at, Duration::from_secs(3))?;
-        patient(&stream)?;
-        let secret = self.state().secret;
-        let mut link = Link::open(stream, &secret, true)?;
+        let important = wire.message.is_some() || wire.fetch.is_some() || wire.declined.is_some();
+        let mut link = self.dial(session, key, at, important)?;
         ensure!(link.peer == key, "somebody else answered");
         link.send(&serde_json::to_vec(wire)?)?;
         let mut reply: Wire = serde_json::from_slice(&link.receive()?)?;
@@ -647,22 +711,55 @@ impl Lan {
         ensure!(!name.is_empty(), "no name");
         if !session.stop.load(SeqCst) {
             let look = reply.look.take();
-            self.change(|s| s.meet(key, &name, look, at))?;
+            self.met(session, key, &name, look, at)?;
         }
         Ok((link, reply))
+    }
+
+    /// Notes that a person is here. Saves only if there is something new about them.
+    fn met(&self, session: &Session, key: Key, name: &str, look: Option<Look>, at: SocketAddr) -> Result<()> {
+        ensure!(!session.doors.is_gone(key, at.port()), "already gone");
+        let mut state = self.state();
+        let same = |p: &Person| p.name == name && look.as_ref().is_none_or(|l| *l == p.look);
+        if state.person(key).is_some_and(same) {
+            state.meet(key, name, None, at)?;
+            drop(state);
+            (self.0.wake)();
+            return Ok(());
+        }
+        drop(state);
+        self.change(|s| s.meet(key, name, look, at))
+    }
+
+    /// Somebody you know just showed that they are still here.
+    fn is_here(&self, session: &Session, key: Key, at: SocketAddr) {
+        if session.doors.is_gone(key, at.port()) {
+            return;
+        }
+        let mut state = self.state();
+        let Some(person) = state.person_mut(key).filter(|p| !p.blocked) else { return };
+        let new = person.online.is_none();
+        person.online = Some(Online { at, seen: Instant::now() });
+        drop(state);
+        if new {
+            (self.0.wake)();
+        }
     }
 
     /// Hands over a message, or only says hello.
     fn call(
         &self,
-        session: &Session,
+        session: &Arc<Session>,
         key: Key,
         at: SocketAddr,
         message: Option<WireMessage>,
     ) -> Result<()> {
         let mut wire = self.wire(session, message.is_none());
         wire.message = message;
-        self.talk(session, key, at, &wire).map(|_| ())
+        wire.call_me = !session.doors.can_call_us(key);
+        self.talk(session, key, at, &wire)?;
+        self.watch_door(session, key);
+        Ok(())
     }
 
     fn take_calls(&self, session: &Arc<Session>, listener: TcpListener) {
@@ -671,6 +768,10 @@ impl Lan {
                 std::thread::sleep(Duration::from_millis(60));
                 continue;
             };
+            #[cfg(test)]
+            if self.0.config.shut {
+                continue;
+            }
             if !nearby(from.ip()) || session.calls.load(SeqCst) >= MOST_CALLS {
                 continue;
             }
@@ -683,11 +784,17 @@ impl Lan {
         }
     }
 
-    fn answer(&self, session: &Session, stream: TcpStream, from: IpAddr) -> Result<()> {
+    fn answer(&self, session: &Arc<Session>, stream: TcpStream, from: IpAddr) -> Result<()> {
         stream.set_nonblocking(false)?;
         patient(&stream)?;
         let secret = self.state().secret;
-        let mut link = Link::open(stream, &secret, false)?;
+        let link = Link::open(stream, &secret, false)?;
+        session.doors.called_us(link.peer);
+        self.hear(session, link, from)
+    }
+
+    /// Takes what the other side says, and replies.
+    fn hear(&self, session: &Arc<Session>, mut link: Link<TcpStream>, from: IpAddr) -> Result<()> {
         let key = link.peer;
         let mut wire: Wire = serde_json::from_slice(&link.receive()?)?;
         let name = clean(&wire.name, LONGEST_NAME, false);
@@ -698,20 +805,30 @@ impl Lan {
             ensure!(key != state.public && !blocked, "not welcome");
         }
         if wire.leaving {
-            self.left(key, wire.port);
+            self.left(session, key, wire.port);
             return link.send(&serde_json::to_vec(&self.wire(session, false))?);
+        }
+        if let Some(word) = &wire.answers {
+            return session.doors.bring(word, link);
         }
         let hello = wire.look.is_some();
         if wire.message.is_some() || wire.declined.is_some() {
             self.slow_down(session, key)?;
         }
         ensure!(!session.stop.load(SeqCst), "chat is off");
-        self.change(|s| {
-            let at = SocketAddr::new(from, wire.port);
-            s.meet(key, &name, wire.look.take(), at)?;
-            let Some(message) = wire.message else {
-                return Ok(());
-            };
+        let at = SocketAddr::new(from, wire.port);
+        self.met(session, key, &name, wire.look.take(), at)?;
+        if wire.line {
+            // It may stay for hours, so it takes no place from the others.
+            session.calls.fetch_sub(1, SeqCst);
+            let result = self.hold_line(session, &mut link, at);
+            session.calls.fetch_add(1, SeqCst);
+            return result;
+        }
+        if wire.call_me {
+            self.greet(session, key, at);
+        }
+        let add = |message: WireMessage| self.change(|s| {
             let text = clean(&message.text, LONGEST_TEXT, true);
             // The id becomes part of a file's name.
             let plain = message.id.bytes().all(|b| b.is_ascii_alphanumeric());
@@ -740,7 +857,10 @@ impl Lan {
                 });
             }
             Ok(())
-        })?;
+        });
+        if let Some(message) = wire.message {
+            add(message)?;
+        }
         if let Some(id) = wire.declined {
             self.note_decline(key, &id);
         }
@@ -751,7 +871,8 @@ impl Lan {
     }
 
     /// Somebody went offline. They may be back already, and then they use another port.
-    fn left(&self, key: Key, port: u16) {
+    fn left(&self, session: &Session, key: Key, port: u16) {
+        session.doors.said_goodbye(key, port);
         if let Some(p) = self.state().person_mut(key)
             && p.online.as_ref().is_some_and(|o| o.at.port() == port)
         {
@@ -857,7 +978,7 @@ impl Lan {
         }
     }
 
-    fn deliver(&self, session: &Session, key: Key, jobs: Receiver<Job>) {
+    fn deliver(&self, session: &Arc<Session>, key: Key, jobs: Receiver<Job>) {
         while !session.stop.load(SeqCst) {
             let (to, message) = match jobs.recv_timeout(Duration::from_millis(500)) {
                 Ok(job) => job,
@@ -917,6 +1038,13 @@ impl Lan {
                 let _ = std::fs::remove_file(self.part(from, &m.id));
             }
         }
+    }
+
+    /// Deletes a person with the whole chat. They come back when they are online or write to
+    /// you, unless you block them. So a blocked person stays, with an empty chat.
+    pub fn delete(&self, key: Key) {
+        self.clear(To::Person(key));
+        self.change(|s| s.people.retain(|p| p.key != key || p.blocked));
     }
 
     pub fn set_checked(&self, key: Key, checked: bool) {

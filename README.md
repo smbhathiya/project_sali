@@ -179,6 +179,16 @@ private networks. Guest Wi-Fi often keeps PCs apart, and then nobody appears.
 - The switch beside your name makes you **Online** or **Offline**. Offline, others see you as
   offline within seconds, and nothing is sent or received, not even files that were on their way.
   You can still read your chats. Your choice stays after a restart.
+- The same switch is at the top of every chat.
+- The search box looks through names and messages.
+- The bin in a chat clears its messages, or deletes the whole chat with the person. Your PC forgets
+  them, and theirs keeps its copy. They are listed again when they are online. To keep somebody
+  away, block them under **Safety**.
+- People who are offline are listed only if you have messages with them, compared their safety code
+  or blocked them. Somebody who installs Sali again is a new person, and the old one disappears.
+- If a firewall keeps others from connecting to a PC, that PC keeps a connection open to each of them,
+  so replies still arrive. Both need version 0.11.0 or newer. If both PCs refuse connections, allow
+  Sali on one of them under Windows Security > Firewall & network protection > Allow an app.
 - Claude has no access to these chats.
 
 ## Voice messages, pictures and copied text

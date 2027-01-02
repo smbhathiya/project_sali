@@ -16,8 +16,13 @@ Sali is a small desktop companion for Windows.
 
 - **Go online or offline.** A switch beside your name, under People. Offline, others see you as offline and can't send you anything, and you can still read your chats.
 - **Each companion has her own name to call:** "Hey Sali", "Hey Molly" or "Hey Nova", whoever you chose.
+- **Replies reach everybody.** Some PCs could write to others but looked offline to them and got no answers, mostly because of their firewall. Now they do. Both PCs need this version.
+- **Old profiles leave the list.** People who are offline are listed only if you have messages with them, compared their safety code or blocked them.
+- **Delete a whole chat** with the bin at its top, or only clear the messages.
+- **Search** people and messages, and go online or offline inside every chat.
 - **Faster ears.** She wakes sooner, and your words appear sooner and more often while you speak. Slower PCs gain the most.
 - **Fixed:** she no longer misses a short "Hey Sali!" from some voices.
+- **Fixed:** a slow disk no longer makes the chat window wait.
 - **Fixed:** a power cut while saving can no longer empty your chats or notes.
 - **Fixed:** opening Sali while she is already running now shows her, instead of doing nothing.
 - **Fixed:** you can correct the words of a reminder after its time has passed.
