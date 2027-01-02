@@ -68,6 +68,13 @@ impl AvatarMode {
             Self::Girl(who) => Some(who),
         }
     }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Liquid => "Nova",
+            Self::Girl(who) => who.name(),
+        }
+    }
 }
 
 fn saved_file(name: &str) -> anyhow::Result<PathBuf> {
@@ -83,7 +90,7 @@ fn avatar_file() -> Option<PathBuf> {
 fn read_avatar_mode(file: &Path) -> AvatarMode {
     match std::fs::read_to_string(file).unwrap_or_default().trim() {
         "girl" => AvatarMode::Girl(Character::Sali),
-        "lily" => AvatarMode::Girl(Character::Lily),
+        "molly" | "lily" => AvatarMode::Girl(Character::Molly),
         _ => AvatarMode::Liquid,
     }
 }
@@ -95,7 +102,7 @@ fn write_avatar_mode(file: &Path, mode: AvatarMode) -> std::io::Result<()> {
     let tag = match mode {
         AvatarMode::Liquid => "liquid",
         AvatarMode::Girl(Character::Sali) => "girl",
-        AvatarMode::Girl(Character::Lily) => "lily",
+        AvatarMode::Girl(Character::Molly) => "molly",
     };
     std::fs::write(file, tag)
 }
@@ -714,12 +721,11 @@ impl App {
         });
     }
 
-    /// Tells everyone who is on the screen now. The pill is Sali too.
+    /// Tells everyone who is on the screen now.
     fn introduce(&mut self) {
-        let who = self.mode.character().unwrap_or_default();
-        self.avatar.character = who;
-        self.talk.name = who.name();
-        self.chat.set_name(who.name());
+        self.avatar.character = self.mode.character().unwrap_or_default();
+        self.talk.name = self.mode.name();
+        self.chat.set_name(self.mode.name());
     }
 
     fn set_avatar_mode(&mut self, ctx: &Context, mode: AvatarMode) {
@@ -991,7 +997,7 @@ impl App {
                 self.starts = None;
             }
             ui.label(theme::quiet(
-                "The pill floats at the top of the screen. The girls stand at the bottom.",
+                "Nova floats at the top of the screen. Sali and Molly stand at the bottom.",
             ));
             if let Some(mode) = self.characters.show(ui, self.mode) {
                 self.set_avatar_mode(&ui.ctx().clone(), mode);
@@ -1386,7 +1392,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("Sali").join("avatar.txt");
         assert_eq!(read_avatar_mode(&file), AvatarMode::Liquid);
-        for mode in [Character::Sali, Character::Lily].map(AvatarMode::Girl).into_iter().chain([AvatarMode::Liquid]) {
+        for mode in [Character::Sali, Character::Molly].map(AvatarMode::Girl).into_iter().chain([AvatarMode::Liquid]) {
             write_avatar_mode(&file, mode).unwrap();
             assert_eq!(read_avatar_mode(&file), mode);
         }

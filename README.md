@@ -54,9 +54,9 @@ The first time, Sali asks for your name and gives you an icon with your initials
 another colour, a symbol or a photo, then or later in Settings. Others see your name and icon only
 while chat is on.
 
-**Settings** also shows a picture of each companion to choose from: the pill, Sali, or Lily, who is
-named after the white flower in her hair. Lily has one picture so far, so she always stands. You
-can switch between Light, Dark and Same as Windows there too.
+**Settings** also shows a picture of each companion to choose from: Nova (the pill),
+Sali or Molly. Molly has one picture so far, so she always stands. You can switch between Light, Dark
+and Same as Windows there too. Whoever you choose, call with "Hey Sali".
 
 While a girl is on the screen, **Her size** in Settings makes her smaller or bigger, from 60% to
 160%. Her feet stay where they are.

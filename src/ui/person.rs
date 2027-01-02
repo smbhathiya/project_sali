@@ -15,23 +15,23 @@ const VIEW_HEIGHT: f32 = 1700.0;
 pub enum Character {
     #[default]
     Sali,
-    /// Named after the white flower in her hair.
-    Lily,
+    /// The one with the white flower in her hair.
+    Molly,
 }
 
 impl Character {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Sali => "Sali",
-            Self::Lily => "Lily",
+            Self::Molly => "Molly",
         }
     }
 
-    /// Her picture for a pose. Lily has one picture, so she stays on her feet and only moves.
+    /// Her picture for a pose. Molly has one picture, so she stays on her feet and only moves.
     pub fn art(self, pose: Art) -> Art {
         match self {
             Self::Sali => pose,
-            Self::Lily => Art::Lily,
+            Self::Molly => Art::Molly,
         }
     }
 
@@ -54,8 +54,8 @@ pub enum Art {
     Scared,
     Fall,
     Landed,
-    /// Lily, standing.
-    Lily,
+    /// Molly, standing.
+    Molly,
 }
 
 /// Where anatomical & facial landmarks sit in the 1024 x 1536 reference coordinate space.
@@ -88,7 +88,7 @@ impl Art {
         Self::Scared,
         Self::Fall,
         Self::Landed,
-        Self::Lily,
+        Self::Molly,
     ];
 
     pub fn is_sitting(self) -> bool {
@@ -112,7 +112,7 @@ impl Art {
             Self::Scared => include_bytes!("../../assets/scared.png"),
             Self::Fall => include_bytes!("../../assets/fall.png"),
             Self::Landed => include_bytes!("../../assets/landed.png"),
-            Self::Lily => include_bytes!("../../assets/lily.png"),
+            Self::Molly => include_bytes!("../../assets/molly.png"),
         }
     }
 
@@ -163,7 +163,7 @@ impl Art {
                     [574.0, 350.0, 45.0, 12.5],
                 )),
             },
-            Self::Lily => Layout {
+            Self::Molly => Layout {
                 ground: [500.0, 1517.0],
                 scale: 1.0,
                 hips_y: 660.0,

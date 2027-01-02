@@ -14,7 +14,7 @@ Sali is a small desktop companion for Windows.
 
 ## New in this version
 
-- **Meet Lily,** a second girl, named after the white flower in her hair. She looks around, blinks, talks and dances like Sali.
-- **Choose by picture.** Settings, under Companion, shows a picture of the pill, Sali and Lily.
+- **Meet Molly,** a second girl, with a white flower in her hair. She looks around, blinks, talks and dances like Sali.
+- **Choose by picture.** Settings, under Companion, shows a picture of Nova, Sali and Molly. Nova is the new name of the pill.
 - **Sali keeps her size** when she sits, falls or is carried.
 - **Make the girls smaller or bigger** in Settings, under Companion.

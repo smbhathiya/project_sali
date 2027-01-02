@@ -214,7 +214,7 @@ impl Avatar {
 
     pub fn mouth_above_feet(&self) -> f32 {
         self.scale()
-            * if self.art() == Art::Lily {
+            * if self.art() == Art::Molly {
                 338.0
             } else if self.rig.art.is_sitting() {
                 181.0
@@ -1054,11 +1054,11 @@ mod tests {
     }
 
     #[test]
-    fn lily_stays_on_her_feet() {
+    fn molly_stays_on_her_feet() {
         let ctx = Context::default();
         crate::ui::theme::install(&ctx);
         let mut avatar = Avatar::default();
-        avatar.character = Character::Lily;
+        avatar.character = Character::Molly;
         avatar.seated = true;
         avatar.play(Action::Sit, 0.5);
         for i in 0..40 {
@@ -1071,7 +1071,7 @@ mod tests {
                 avatar.show(ui, Mood::default());
             });
             output.textures_delta.clear();
-            assert!(!avatar.seated && avatar.art() == Art::Lily);
+            assert!(!avatar.seated && avatar.art() == Art::Molly);
         }
         for pose in Art::ALL {
             avatar.rig.art = pose;

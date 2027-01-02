@@ -15,7 +15,7 @@ const CREATE_NEW_CONSOLE: u32 = 0x10;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const SETUP_PAGE: &str = "https://code.claude.com/docs/en/setup";
 
-const INSTRUCTIONS: &str = "a friendly animated 3D girl who stands on the user's Windows desktop, in the app Sali. \
+const INSTRUCTIONS: &str = "a friendly animated companion on the user's Windows desktop, in the app Sali. \
 Help with the health of this PC: explain what is using resources, clean caches and close apps. You can also save notes and \
 reminders, change the sound and brightness, open apps, lock or turn off the PC, and look at the \
 screen. Words may come from speech recognition, in Sinhala or English: if one looks wrong, \
@@ -348,7 +348,7 @@ mod tests {
         let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/sali.exe");
         for early in [0, 4, 0, 4] {
             let began = Instant::now();
-            let ready = prepare("Lily", None, &bridge, &helper).unwrap();
+            let ready = prepare("Nova", None, &bridge, &helper).unwrap();
             std::thread::sleep(Duration::from_secs(early));
             let began = if early > 0 { Instant::now() } else { began };
             let (tx, rx) = channel();
