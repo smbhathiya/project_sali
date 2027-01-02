@@ -8,18 +8,20 @@ use eframe::egui::{
     TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2,
 };
 
-const ALL: [AvatarMode; 3] = [
+const ALL: [AvatarMode; 5] = [
     AvatarMode::Liquid,
     AvatarMode::Girl(Character::Sali),
     AvatarMode::Girl(Character::Molly),
+    AvatarMode::Girl(Character::Maya),
+    AvatarMode::Girl(Character::Chloe),
 ];
-const HEIGHT: f32 = 142.0;
-const NAME: f32 = 30.0;
+const HEIGHT: f32 = 132.0;
+const NAME: f32 = 28.0;
 
 /// Their pictures. They load when the settings first show them.
 #[derive(Default)]
 pub struct Cards {
-    pictures: Option<[TextureHandle; 3]>,
+    pictures: Option<[TextureHandle; 5]>,
 }
 
 impl Cards {
@@ -27,15 +29,19 @@ impl Cards {
     pub fn show(&mut self, ui: &mut Ui, now: AvatarMode) -> Option<AvatarMode> {
         let pictures = self.pictures.get_or_insert_with(|| ALL.map(|mode| load(ui.ctx(), mode)));
         let mut pressed = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let width = (ui.available_width() - 16.0) / 3.0;
-            for (mode, picture) in ALL.into_iter().zip(pictures) {
-                if card(ui, width, mode, picture, mode == now) && mode != now {
-                    pressed = Some(mode);
+        let width = (ui.available_width() - 16.0) / 3.0;
+        for row in [&[0usize, 1, 2][..], &[3usize, 4][..]] {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                for &i in row {
+                    let mode = ALL[i];
+                    if card(ui, width, mode, &pictures[i], mode == now) && mode != now {
+                        pressed = Some(mode);
+                    }
                 }
-            }
-        });
+            });
+            ui.add_space(6.0);
+        }
         pressed
     }
 }
@@ -78,6 +84,8 @@ fn load(ctx: &Context, mode: AvatarMode) -> TextureHandle {
         AvatarMode::Liquid => (include_bytes!("../../assets/pill.png"), [0.0, 0.0, 1.0, 1.0]),
         AvatarMode::Girl(Character::Sali) => (Art::Stand.png(), [0.18, 0.0, 0.79, 0.5]),
         AvatarMode::Girl(Character::Molly) => (Art::Molly.png(), [0.20, 0.0, 0.74, 0.44]),
+        AvatarMode::Girl(Character::Maya) => (Art::Maya.png(), [0.18, 0.0, 0.76, 0.50]),
+        AvatarMode::Girl(Character::Chloe) => (Art::Chloe.png(), [0.24, 0.0, 0.78, 0.44]),
     };
     let image = image::load_from_memory(png).expect("our own picture");
     let (w, h) = (image.width() as f32, image.height() as f32);

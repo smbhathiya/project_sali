@@ -1,13 +1,24 @@
 //! Sali's body language, waving-hand greetings, subtle idle movements, multiple standing &
 //! sitting poses, collar-dangling/scared drag reactions, and free-fall crash-landings.
 
-use super::person::Art;
+use super::person::{Art, Character};
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
     Greet,
     Wave,
+    Walk,
+    ReadBook,
+    ListenMusic,
+    WorkLaptop,
+    Groove,
+    Pose,
+    Giggle,
+    Daydream,
+    Cheer,
+    Twirl,
+    Shy,
     Sway,
     Tilt,
     Dance,
@@ -19,9 +30,20 @@ pub enum Action {
 }
 
 impl Action {
-    pub const ALL: [(Self, &str); 10] = [
+    pub const ALL: [(Self, &str); 21] = [
         (Self::Greet, "greet"),
         (Self::Wave, "wave"),
+        (Self::Walk, "walk"),
+        (Self::ReadBook, "read_book"),
+        (Self::ListenMusic, "listen_music"),
+        (Self::WorkLaptop, "work_laptop"),
+        (Self::Groove, "groove"),
+        (Self::Pose, "pose"),
+        (Self::Giggle, "giggle"),
+        (Self::Daydream, "daydream"),
+        (Self::Cheer, "cheer"),
+        (Self::Twirl, "twirl"),
+        (Self::Shy, "shy"),
         (Self::Sway, "sway"),
         (Self::Tilt, "tilt"),
         (Self::Dance, "dance"),
@@ -38,13 +60,24 @@ impl Action {
 
     pub fn seconds(self) -> f32 {
         match self {
-            Self::Greet => 2.1,
+            Self::Greet => 2.2,
             Self::Wave => 2.3,
+            Self::Walk => 4.6,
+            Self::ReadBook => 11.0,
+            Self::ListenMusic => 11.0,
+            Self::WorkLaptop => 12.0,
+            Self::Groove => 4.8,
+            Self::Pose => 3.8,
+            Self::Giggle => 2.6,
+            Self::Daydream => 4.2,
+            Self::Cheer => 2.4,
+            Self::Twirl => 3.0,
+            Self::Shy => 2.8,
             Self::Sway => 3.2,
             Self::Tilt => 2.4,
             Self::Dance => 7.6,
             Self::Jump => 1.25,
-            Self::Spin => 1.5,
+            Self::Spin => 2.4,
             Self::Stretch => 2.6,
             Self::Sit => 9.0,
             Self::LookAround => 3.6,
@@ -53,13 +86,31 @@ impl Action {
 
     /// True for full-body moves that require standing up on her feet.
     pub fn requires_standing(self) -> bool {
-        matches!(self, Self::Dance | Self::Jump | Self::Spin)
+        matches!(
+            self,
+            Self::Walk
+                | Self::Groove
+                | Self::Pose
+                | Self::Cheer
+                | Self::Twirl
+                | Self::Dance
+                | Self::Jump
+                | Self::Spin
+                | Self::ListenMusic
+        )
+    }
+
+    /// True for cozy floor activities where she sits down comfortably.
+    pub fn requires_sitting(self) -> bool {
+        matches!(self, Self::Sit | Self::ReadBook | Self::WorkLaptop)
     }
 }
 
-/// What Sali feels and experiences between scripted actions.
+/// What Sali or Molly feels and experiences between scripted actions.
 #[derive(Clone, Copy, Default)]
 pub struct Mood {
+    /// Which companion is acting, so Sali and Molly have distinct character-matched motions.
+    pub character: Character,
     /// Whether she is currently sitting comfortably (clicking or hovering need not force standing!).
     pub resting: bool,
     /// Alternates between primary (`false`) and secondary (`true`) standing/sitting pose variants.
@@ -182,6 +233,9 @@ impl Rig {
 /// The pose to move towards. `action` carries seconds since it began; `look` points to the cursor.
 pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>) -> Rig {
     let calm = 1.0 - mood.worry;
+    let molly = mood.character == Character::Molly;
+    let maya = mood.character == Character::Maya;
+    let chloe = mood.character == Character::Chloe;
     let up_gaze = (-look[1]).max(0.0);
     let stand_art = if mood.alt_pose {
         Art::StandRelax
@@ -194,20 +248,31 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         Art::Sit
     };
 
+    // Distinct idle cadence per companion:
+    // Sali = bubbly & upbeat, Molly = breezy & playful, Maya = graceful & serene.
+    let sway_speed = if maya {
+        0.38
+    } else if molly {
+        0.48
+    } else {
+        0.65
+    };
     let mut r = Rig {
         art: if mood.resting { sit_art } else { stand_art },
         look,
         head_look: [look[0], look[1] * 0.94],
-        tilt: look[0] * 0.135 - look[0] * look[1] * 0.035
-            + (time * 0.55).sin() * 0.020
+        tilt: look[0] * (if maya { 0.145 } else if molly { 0.155 } else { 0.135 })
+            - look[0] * look[1] * 0.035
+            + (time * (if maya { 0.36 } else if molly { 0.44 } else { 0.55 })).sin()
+                * (if maya { 0.026 } else if molly { 0.032 } else { 0.020 })
             + mood.worry * 0.045,
-        lean: look[0] * 0.020 + (time * 0.65).sin() * 0.006,
-        hip: -look[0] * 8.5 + (time * 0.65).sin() * 7.5 * calm,
+        lean: look[0] * 0.020 + (time * sway_speed).sin() * (if maya { 0.009 } else if molly { 0.011 } else { 0.006 }),
+        hip: -look[0] * 8.5 + (time * sway_speed).sin() * (if maya { 9.0 } else if molly { 10.5 } else { 7.5 }) * calm,
         stretch: 1.0 + up_gaze * 0.010 - mood.worry * 0.012,
-        breath: (time * (1.55 + mood.worry * 1.5)).sin(),
-        smile: 0.22 * calm - 0.32 * mood.worry,
+        breath: (time * (if maya { 1.26 } else if molly { 1.38 } else { 1.55 } + mood.worry * 1.5)).sin(),
+        smile: (if maya { 0.30 } else if molly { 0.28 } else { 0.22 }) * calm - 0.32 * mood.worry,
         brow: up_gaze * 0.34 - 0.62 * mood.worry,
-        blush: 0.08 * calm,
+        blush: (if maya { 0.14 } else if molly { 0.12 } else { 0.08 }) * calm,
         ground_shadow: if mood.ground_shadow == 0.0
             && mood.carrying.is_none()
             && mood.falling.is_none()
@@ -240,9 +305,10 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
                 (0.22 + vy / 1100.0).clamp(-0.45, 0.45),
             ];
             r.head_look = [r.look[0] * 0.80, r.look[1] * 0.75];
-            r.talk = 0.0;
-            r.smile = 0.0;
-            r.brow = 0.0;
+            r.talk = if chloe { 0.68 } else { 0.0 };
+            r.vowel = if chloe { -0.75 } else { 0.0 };
+            r.smile = if chloe { -0.40 } else { 0.0 };
+            r.brow = if chloe { -0.88 } else { 0.0 };
             r.blush = 0.68;
         } else {
             // Held suspended by her stretched sweater collar, swinging softly like a kitten!
@@ -257,9 +323,10 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
                 (0.18 + vy / 1200.0).clamp(-0.35, 0.42),
             ];
             r.head_look = [r.look[0] * 0.75, r.look[1] * 0.70];
-            r.talk = 0.0;
-            r.smile = -0.10;
-            r.brow = -0.25;
+            r.talk = if chloe { 0.42 } else { 0.0 };
+            r.vowel = if chloe { -0.65 } else { 0.0 };
+            r.smile = if chloe { -0.28 } else { -0.10 };
+            r.brow = if chloe { -0.65 } else { -0.25 };
             r.blush = 0.72;
         }
         return r;
@@ -278,9 +345,10 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         r.tilt = -drift * 0.11 + 0.07 * (time * 15.0).sin();
         r.look = [(vx / 450.0).tanh() * 0.45, 0.38];
         r.head_look = [r.look[0], 0.30];
-        r.talk = 0.0;
-        r.smile = 0.0;
-        r.brow = 0.0;
+        r.talk = if chloe { 0.76 } else { 0.0 };
+        r.vowel = if chloe { -0.55 } else { 0.0 };
+        r.smile = if chloe { -0.42 } else { 0.0 };
+        r.brow = if chloe { -0.92 } else { 0.0 };
         r.blush = 0.72;
         return r;
     }
@@ -396,21 +464,324 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         Action::Greet | Action::Wave => {
             let dur = action.seconds();
             let env = bump(t, 0.0, dur);
-            r.art = if mood.resting { Art::SitWave } else { Art::Wave };
-            r.arm_wave = 0.22 * (t * 11.2).sin() * env;
-            if !mood.resting {
-                r.lift = if action == Action::Greet {
-                    28.0 * bump(t, 0.08, 0.48) + 14.0 * bump(t, 0.50, 0.86)
+            if chloe {
+                // Chloe's hands are behind her back, so she greets with a lively double summer
+                // hop, sassy hip-pop, cheerful wink, and animated "Hi!" smile!
+                let hop = 28.0 * bump(t, 0.08, 0.56) + 20.0 * bump(t, 0.62, 1.12);
+                let pop = (t * 6.2).sin() * env;
+                r.lift = hop;
+                r.hip = 26.0 * pop;
+                r.lean = -0.032 * pop;
+                r.tilt = 0.16 * pop;
+                r.turn = 0.18 * pop;
+                r.stretch = 1.0 - 0.05 * bump(t, 0.0, 0.16) + 0.024 * env;
+                r.talk = 0.52 * bump(t, 0.14, 0.82);
+                r.vowel = 0.75;
+                r.blink = (0.88 * bump(t, 1.05, 1.48)).max(r.blink);
+                r.smile = 0.98 * env + 0.22 * (1.0 - env);
+                r.brow = 0.68 * env;
+                r.blush = 0.82 * env;
+            } else {
+                r.art = if mood.resting && !molly && !maya {
+                    Art::SitWave
                 } else {
-                    10.0 * bump(t, 0.12, 0.55)
+                    Art::Wave
                 };
+                let wave_hz = if maya { 8.4 } else if molly { 9.2 } else { 11.2 };
+                r.arm_wave = (if maya { 0.25 } else if molly { 0.25 } else { 0.22 }) * (t * wave_hz).sin() * env;
+                if !mood.resting || molly || maya {
+                    r.lift = if action == Action::Greet {
+                        if maya {
+                            18.0 * bump(t, 0.10, 0.68)
+                        } else if molly {
+                            16.0 * bump(t, 0.10, 0.65)
+                        } else {
+                            28.0 * bump(t, 0.08, 0.48) + 14.0 * bump(t, 0.50, 0.86)
+                        }
+                    } else if maya {
+                        8.0 * bump(t, 0.14, 0.68)
+                    } else if molly {
+                        6.0 * bump(t, 0.14, 0.65)
+                    } else {
+                        10.0 * bump(t, 0.12, 0.55)
+                    };
+                }
+                r.stretch = 1.0 + 0.016 * env;
+                r.tilt = (if maya { 0.13 } else if molly { 0.14 } else { 0.11 })
+                    * (t * (if maya { 3.6 } else if molly { 3.8 } else { 4.8 })).sin()
+                    * env;
+                r.hip = (if mood.resting { 6.0 } else if maya { 16.0 } else if molly { 18.0 } else { 14.0 })
+                    * (t * (if maya { 3.6 } else if molly { 3.8 } else { 4.8 })).sin()
+                    * env;
+                r.smile = 0.94 * env + 0.22 * (1.0 - env);
+                r.brow = 0.58 * env;
+                r.blush = 0.72 * env;
             }
-            r.stretch = 1.0 + 0.015 * env;
-            r.tilt = 0.11 * (t * 4.8).sin() * env;
-            r.hip = (if mood.resting { 6.0 } else { 14.0 }) * (t * 4.8).sin() * env;
-            r.smile = 0.94 * env + 0.22 * (1.0 - env);
-            r.brow = 0.58 * env;
-            r.blush = 0.72 * env;
+        }
+        // Cheerful rhythmic walking stroll across the desktop floor!
+        Action::Walk => {
+            r.art = stand_art;
+            let env = bump(t, 0.0, 4.6);
+            let dir = (t * TAU / 4.6).cos();
+            let pace = if chloe { 2.4 } else if maya { 2.1 } else { 1.95 };
+            let step = t * TAU * pace;
+            r.shift = (if chloe { 42.0 } else { 32.0 }) * (t * TAU / 4.6).sin() * env;
+            r.lift = (if chloe { 19.0 } else if maya { 16.0 } else { 14.0 }) * step.sin().abs() * env;
+            r.hip = (if chloe { 24.0 } else if maya { 20.0 } else { 17.0 }) * step.sin() * env;
+            r.lean = (dir * (if chloe { 0.032 } else { 0.025 }) + 0.012 * step.cos()) * env;
+            r.turn = (dir * 0.20 + 0.06 * step.sin()) * env;
+            r.stretch = 1.0 - 0.028 * step.cos().max(0.0) * env;
+            r.tilt = (dir * 0.08 + 0.055 * step.sin()) * env;
+            r.look = [(dir * 0.45).clamp(-0.6, 0.6), -0.04];
+            r.head_look = [(dir * 0.62).clamp(-0.7, 0.7) * env, -0.05];
+            r.smile = 0.78 * env + 0.22;
+            r.brow = 0.36 * env;
+            r.blush = 0.44 * env;
+        }
+        Action::ReadBook => {
+            let env = smooth(t / 0.5) * (1.0 - smooth((t - 10.4) / 0.6));
+            r.art = Art::ReadBook;
+            if molly {
+                // Artistic sketching cadence: gentle pencil strokes + inspired upward glance!
+                let stroke = (t * 6.5).sin() * 0.5 + (t * 13.0).sin() * 0.25;
+                let inspect = bump(t % 4.4, 3.0, 4.1);
+                r.tilt = (0.075 + 0.03 * (t * 1.4).sin() - 0.09 * inspect) * env;
+                r.lean = (0.012 * (t * 1.1).sin() + 0.004 * stroke) * env;
+                r.hip = 4.5 * (t * 1.1).sin() * env;
+                r.look = [
+                    (0.18 * (t * 2.2).sin() * (1.0 - inspect) + look[0] * 0.35 * inspect).clamp(-0.6, 0.6),
+                    (0.32 * (1.0 - inspect) - 0.12 * inspect).clamp(-0.3, 0.45),
+                ];
+                r.head_look = [r.look[0] * 0.75, r.look[1] * 0.78];
+                r.smile = 0.48 + 0.24 * inspect;
+                r.brow = 0.22 + 0.28 * inspect;
+                r.blush = 0.26 * env;
+            } else {
+                // Cozy reading: eyes scan smoothly across pages left-to-right, then turn page!
+                let line_phase = (t % 2.1) / 2.1;
+                let scan_x = -0.34 + 0.68 * smooth(line_phase / 0.85);
+                let page_turn = bump(t % 4.6, 3.8, 4.5);
+                r.tilt = (-0.04 + 0.045 * (t * 0.9).sin() + 0.06 * page_turn) * env;
+                r.lean = (0.010 * (t * 0.8).sin() + 0.012 * page_turn) * env;
+                r.hip = 4.0 * (t * 0.8).sin() * env;
+                r.look = [
+                    (scan_x * (1.0 - page_turn) + 0.25 * page_turn) * env,
+                    (0.34 - 0.08 * page_turn) * env,
+                ];
+                r.head_look = [r.look[0] * 0.55, 0.28 * env];
+                r.blink = (0.88 * bump(t % 4.6, 3.9, 4.18)).max(r.blink);
+                r.smile = 0.44 + 0.18 * (t * 0.7).sin().max(0.0);
+                r.brow = 0.18 + 0.18 * page_turn;
+                r.blush = 0.24 * env;
+            }
+        }
+        // Sali grooves upbeat with cream/rose-gold headphones; Molly sways dreamily with lavender ones!
+        Action::ListenMusic => {
+            let env = smooth(t / 0.55) * (1.0 - smooth((t - 10.3) / 0.7));
+            r.art = Art::ListenMusic;
+            if maya {
+                // Graceful waltz-like floral-dress sway & serene closed-eye melody moments for Maya
+                let waltz = t * TAU * 0.48;
+                let side = waltz.sin();
+                r.hip = 20.0 * side * env;
+                r.lean = 0.032 * side * env;
+                r.tilt = (0.11 * side + 0.04 * (waltz * 0.5).sin()) * env;
+                r.stretch = 1.0 - 0.020 * (waltz * 2.0).sin().max(0.0) * env;
+                r.lift = 6.0 * (waltz * 2.0 + PI).sin().max(0.0) * env;
+                r.look = [(side * 0.28 + look[0] * 0.30).clamp(-0.6, 0.6), -0.05];
+                r.head_look = [side * 0.42 * env, -0.04 * env];
+                r.blink = (0.92 * bump(t % 5.2, 1.5, 2.8)).max(r.blink);
+                r.smile = 0.80 * env + 0.22;
+                r.brow = 0.30;
+                r.blush = 0.58 * env;
+            } else if molly {
+                // Breezy, flowing cafe-indie sway matching Molly's long wavy hair & style
+                let groove = t * TAU * 0.62;
+                let side = groove.sin();
+                let dip = (groove * 2.0).sin().max(0.0);
+                r.hip = 22.0 * side * env;
+                r.lean = 0.036 * side * env;
+                r.tilt = (-0.125 * side + 0.05 * (groove * 0.5).cos()) * env;
+                r.stretch = 1.0 - 0.028 * dip * env + 0.010 * env;
+                r.lift = 8.0 * (groove * 2.0 + PI).sin().max(0.0) * env;
+                r.look = [
+                    (side * 0.35 + look[0] * 0.35).clamp(-0.7, 0.7),
+                    (-0.08 + 0.08 * dip).clamp(-0.3, 0.3),
+                ];
+                r.head_look = [side * 0.48 * env, -0.06 * env];
+                r.blink = (0.90 * bump(t % 4.8, 1.4, 2.5)).max(r.blink);
+                r.smile = 0.78 * env + 0.20;
+                r.brow = 0.32 + 0.15 * dip;
+                r.blush = 0.54 * env;
+            } else {
+                // Smooth, alluring headphone dance for Sali (no 360° flat spin — pure 2.5D depth!)
+                let beat = t * TAU * 0.72;
+                let sway = beat.sin();
+                let roll = (beat * 2.0 - 0.6).sin();
+                let dip = (beat * 2.0).cos().max(0.0);
+                r.hip = (32.0 * sway + 8.0 * (beat * 2.0).sin()) * env;
+                r.lean = (-0.044 * sway + 0.014 * roll) * env;
+                r.turn = 0.22 * sway * env;
+                r.tilt = (0.145 * sway + 0.055 * roll) * env;
+                r.stretch = 1.0 - 0.046 * dip * env + 0.018 * env;
+                r.lift = 12.0 * (beat * 2.0 + PI).cos().max(0.0) * env;
+                r.look = [
+                    (-sway * 0.34 + look[0] * 0.32).clamp(-0.65, 0.65),
+                    (0.08 + 0.10 * dip).clamp(-0.25, 0.32),
+                ];
+                r.head_look = [-sway * 0.48 * env, 0.06 * env];
+                r.blink = (0.86 * bump(t % 3.8, 1.4, 2.25)).max(r.blink);
+                r.smile = 0.86 * env + 0.18;
+                r.brow = 0.36 + 0.20 * roll;
+                r.blush = 0.76 * env;
+            }
+        }
+        // Sali focuses & types briskly on her laptop; Molly types in a relaxed creative flow!
+        Action::WorkLaptop => {
+            let env = smooth(t / 0.5) * (1.0 - smooth((t - 11.4) / 0.6));
+            r.art = Art::WorkLaptop;
+            let pause = bump(t % 5.2, 3.6, 4.9);
+            let typing = (1.0 - pause) * env;
+            let key_hz = if molly { 11.5 } else { 15.0 };
+            let tap = (t * key_hz).sin();
+            r.tilt = (if molly { 0.055 } else { -0.035 }
+                + 0.028 * (t * 1.5).sin()
+                + (if molly { -0.08 } else { 0.07 }) * pause)
+                * env;
+            r.lean = (0.008 * (t * 1.2).sin() + 0.003 * tap * typing) * env;
+            r.hip = (4.0 * (t * 1.2).sin() + 1.8 * tap * typing) * env;
+            r.stretch = 1.0 - 0.006 * tap.abs() * typing;
+            let scan = (t * 2.6).sin() * 0.28;
+            r.look = [
+                (scan * (1.0 - pause) + look[0] * 0.45 * pause).clamp(-0.65, 0.65),
+                (0.30 * (1.0 - pause) - 0.16 * pause).clamp(-0.35, 0.45),
+            ];
+            r.head_look = [r.look[0] * 0.65, r.look[1] * 0.72];
+            r.smile = if molly { 0.46 + 0.20 * pause } else { 0.34 + 0.22 * pause };
+            r.brow = if molly { 0.20 + 0.32 * pause } else { -0.06 + 0.42 * pause };
+            r.blush = 0.22 * env;
+        }
+        // Smooth 3D S-curve torso-and-hip body wave!
+        Action::Groove => {
+            r.art = stand_art;
+            let env = bump(t, 0.0, 4.8);
+            let w = t * TAU * 0.82;
+            let s = w.sin();
+            let c = (w - 0.85).sin();
+            r.hip = 29.0 * s * env;
+            r.lean = -0.042 * c * env;
+            r.turn = 0.24 * s * env;
+            r.tilt = 0.14 * c * env;
+            r.stretch = 1.0 - 0.040 * (w * 2.0).cos().max(0.0) * env + 0.015 * env;
+            r.lift = 14.0 * (w * 2.0 + PI).cos().max(0.0) * env;
+            r.breath = (w * 2.0).sin() * 1.15;
+            r.look = [(s * 0.38).clamp(-0.6, 0.6), 0.04];
+            r.head_look = [(s * 0.55) * env, 0.04 * env];
+            r.smile = 0.84 * env + 0.20;
+            r.brow = 0.38 + 0.18 * s.abs();
+            r.blush = 0.64 * env;
+        }
+        // Strikes two playful camera/model poses left and right with a cute wink!
+        Action::Pose => {
+            r.art = stand_art;
+            let p1 = bump(t, 0.08, 1.85);
+            let p2 = bump(t, 1.90, 3.72);
+            let side = p1 - p2;
+            let env = (p1 + p2).min(1.0);
+            r.hip = 28.0 * side;
+            r.lean = -0.036 * side;
+            r.turn = 0.25 * side;
+            r.tilt = 0.165 * side;
+            r.lift = 12.0 * bump(t, 0.05, 0.45) + 12.0 * bump(t, 1.85, 2.25);
+            r.stretch = 1.0 + 0.022 * env;
+            r.look = [(-side * 0.32 + look[0] * 0.35).clamp(-0.6, 0.6), -0.06 * env];
+            r.head_look = [-side * 0.42, -0.08 * env];
+            r.blink = (0.92 * bump(t, 0.85, 1.25)).max(r.blink);
+            r.smile = 0.94 * env + 0.20;
+            r.brow = 0.56 * env;
+            r.blush = 0.78 * env;
+        }
+        // Cute bubbly laughing chuckle with happy squinting eyes & animated mouth!
+        Action::Giggle => {
+            let env = bump(t, 0.0, 2.6);
+            let laugh = (t * 15.5).sin().abs();
+            r.lift = (if mood.resting { 3.0 } else { 11.0 }) * laugh * env;
+            r.stretch = 1.0 + 0.024 * (t * 15.5).sin() * env;
+            r.tilt = 0.11 * (t * 3.6).sin() * env;
+            r.hip = (if mood.resting { 5.0 } else { 12.0 }) * (t * 3.6).sin() * env;
+            r.blink = (0.86 * bump(t, 0.25, 2.25)).max(r.blink);
+            r.talk = (0.48 * laugh + 0.16) * bump(t, 0.15, 2.35);
+            r.vowel = 0.82;
+            r.smile = 0.98 * env + 0.22;
+            r.brow = 0.52 * env;
+            r.blush = 0.88 * env;
+        }
+        // Dreamy upward gaze, soft sighing breath, and gentle floating sway!
+        Action::Daydream => {
+            let env = bump(t, 0.0, 4.2);
+            let drift = (t * TAU / 4.2).sin();
+            r.tilt = 0.13 * drift * env;
+            r.lean = 0.018 * drift * env;
+            r.hip = (if mood.resting { 6.0 } else { 14.0 }) * drift * env;
+            r.breath = (t * PI / 2.1).sin() * 1.25;
+            r.stretch = 1.0 + 0.022 * bump(t, 0.6, 2.8);
+            r.look = [0.28 * drift * env, -0.34 * env];
+            r.head_look = [0.36 * drift * env, -0.38 * env];
+            r.blink = (0.90 * bump(t, 1.8, 2.5)).max(r.blink);
+            r.smile = 0.66 * env + 0.22;
+            r.brow = 0.42 * env;
+            r.blush = 0.48 * env;
+        }
+        // Joyful celebratory double-hop cheer!
+        Action::Cheer => {
+            r.art = stand_art;
+            let env = bump(t, 0.0, 2.4);
+            let h1 = bump(t, 0.14, 0.72);
+            let h2 = bump(t, 0.88, 1.54);
+            r.lift = 52.0 * h1 + 42.0 * h2;
+            r.stretch = 1.0 - 0.08 * bump(t, 0.0, 0.18) - 0.07 * bump(t, 0.68, 0.92)
+                + 0.025 * (h1 + h2).min(1.0);
+            r.hip = 18.0 * (t * 6.5).sin() * env;
+            r.tilt = 0.13 * (t * 5.2).sin() * env;
+            r.look[1] = -0.22 * env;
+            r.head_look[1] = -0.26 * env;
+            r.talk = 0.50 * (h1 + h2).min(1.0);
+            r.vowel = 0.85;
+            r.smile = 0.98 * env + 0.18;
+            r.brow = 0.72 * env;
+            r.blush = 0.86 * env;
+        }
+        // Graceful 2.5D figure-8 dance glide (replaces flat 360° spin with rich 3D parallax!).
+        Action::Twirl => {
+            r.art = stand_art;
+            let env = bump(t, 0.0, 3.0);
+            let w = t * TAU / 1.5;
+            let s = w.sin();
+            r.shift = 30.0 * (t * TAU / 3.0).sin() * env;
+            r.turn = 0.28 * s * env;
+            r.lift = 20.0 * (w * 2.0).sin().abs() * env;
+            r.hip = 26.0 * s * env;
+            r.lean = -0.038 * s * env;
+            r.tilt = 0.14 * (w + 0.6).sin() * env;
+            r.look = [(s * 0.42).clamp(-0.6, 0.6), -0.06 * env];
+            r.head_look = [s * 0.58 * env, -0.08 * env];
+            r.smile = 0.92 * env + 0.20;
+            r.brow = 0.52 * env;
+            r.blush = 0.78 * env;
+        }
+        // Cute bashful blush, soft head-tilt & playful side-glance!
+        Action::Shy => {
+            let env = bump(t, 0.0, 2.8);
+            let sway = (t * 2.6).sin() * env;
+            r.tilt = (-0.15 + 0.05 * sway) * env;
+            r.lean = 0.016 * sway;
+            r.hip = -12.0 * sway;
+            r.stretch = 1.0 - 0.025 * env;
+            r.look = [0.42 * env, 0.18 * env];
+            r.head_look = [0.24 * env, 0.16 * env];
+            r.smile = 0.72 * env + 0.20;
+            r.brow = 0.28 * env;
+            r.blush = 0.96 * env;
         }
         // Small subtle idle move: gentle cozy humming sway (works both seated & standing).
         Action::Sway => {
@@ -433,22 +804,87 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
             r.smile = 0.62 * env + 0.20;
             r.blush = 0.35 * env;
         }
+        // 4 COMPLETELY DISTINCT SIGNATURE DANCES — one unique choreography per companion,
+        // using pure 2.5D 3D-parallax depth (zero flat-paper 360° squash!).
         Action::Dance => {
             r.art = stand_art;
             let settle = 1.0 - smooth((t - 6.8) / 0.7);
-            let beat = t * TAU * 0.95;
-            let side = beat.sin();
-            r.hip = 25.0 * side * settle;
-            r.lean = side * 0.046 * settle;
-            r.tilt = -side * 0.135 * settle;
-            r.stretch = 1.0 - 0.045 * (beat * 2.0).cos().max(0.0) * settle + 0.018 * settle;
-            r.lift = 28.0 * (beat * 2.0 + PI).cos().max(0.0) * settle;
-            r.look = [side * 0.50 * settle, -0.05];
-            r.head_look = [side * 0.75 * settle, -0.06];
-            r.turn = TAU * smooth((t - 3.2) / 1.1);
-            r.smile = 0.90;
-            r.brow = 0.42 + 0.18 * (beat * 2.0).sin();
-            r.blush = 0.72;
+            if chloe {
+                // Chloe: Sassy, high-energy summer-pop side-step & double hip-pop strut!
+                let beat = t * TAU * 1.18;
+                let side = beat.sin();
+                let pop = (beat * 2.0).sin();
+                r.shift = 36.0 * (beat * 0.5).sin() * settle;
+                r.hip = (34.0 * side + 10.0 * pop) * settle;
+                r.lean = -0.052 * side * settle;
+                r.turn = 0.26 * side * settle;
+                r.tilt = (0.16 * side + 0.05 * pop) * settle;
+                r.stretch = 1.0 - 0.055 * (beat * 2.0).cos().max(0.0) * settle + 0.020 * settle;
+                r.lift = 32.0 * (beat * 2.0 + PI).cos().max(0.0) * settle;
+                r.look = [(-side * 0.45 * settle).clamp(-0.65, 0.65), -0.06];
+                r.head_look = [-side * 0.62 * settle, -0.06];
+                r.talk = 0.36 * (beat * 2.0).sin().max(0.0) * settle;
+                r.vowel = 0.75;
+                r.blink = (0.88 * bump(t % 3.2, 1.3, 1.7)).max(r.blink);
+                r.smile = 0.96;
+                r.brow = 0.50 + 0.20 * pop;
+                r.blush = 0.80;
+            } else if maya {
+                // Maya: Cute K-pop idol bounce dance — crisp double-time hops, snappy hip-pops & bashful head tilts!
+                let beat = t * TAU * 1.06;
+                let side = beat.sin();
+                let hop = (beat * 2.0 + PI).cos().max(0.0);
+                r.shift = 20.0 * side * settle;
+                r.hip = 28.0 * (beat * 2.0).sin() * settle;
+                r.lean = 0.038 * side * settle;
+                r.turn = -0.22 * side * settle;
+                r.tilt = (-0.15 * side + 0.06 * (beat * 2.0).cos()) * settle;
+                r.stretch = 1.0 - 0.052 * (beat * 2.0).cos().max(0.0) * settle + 0.022 * settle;
+                r.lift = 36.0 * hop * settle;
+                r.look = [(side * 0.42 * settle).clamp(-0.6, 0.6), -0.08];
+                r.head_look = [side * 0.58 * settle, -0.08];
+                r.blink = (0.90 * bump(t % 3.6, 1.5, 2.0)).max(r.blink);
+                r.smile = 0.94;
+                r.brow = 0.48 + 0.18 * hop;
+                r.blush = 0.88;
+            } else if molly {
+                // Molly: Breezy, flowing indie-cafe wave dance — wide graceful glides & dreamy hair tosses!
+                let beat = t * TAU * 0.76;
+                let glide = beat.sin();
+                let wave = (beat - 0.9).sin();
+                r.shift = 32.0 * glide * settle;
+                r.hip = 27.0 * wave * settle;
+                r.lean = 0.044 * glide * settle;
+                r.turn = 0.24 * glide * settle;
+                r.tilt = -0.145 * wave * settle;
+                r.stretch = 1.0 - 0.036 * (beat * 2.0).cos().max(0.0) * settle + 0.018 * settle;
+                r.lift = 18.0 * (beat * 2.0 + PI).cos().max(0.0) * settle;
+                r.breath = (beat * 2.0).sin() * 1.15;
+                r.look = [(glide * 0.40 * settle).clamp(-0.6, 0.6), -0.05];
+                r.head_look = [glide * 0.60 * settle, -0.06];
+                r.blink = (0.88 * bump(t % 4.2, 1.8, 2.6)).max(r.blink);
+                r.smile = 0.88;
+                r.brow = 0.38 + 0.16 * wave;
+                r.blush = 0.70;
+            } else {
+                // Sali: Smooth, alluring figure-8 hip-sway & S-curve body-roll dance!
+                let beat = t * TAU * 0.84;
+                let sway = beat.sin();
+                let roll = (beat * 2.0 - 0.7).sin();
+                r.shift = 16.0 * (beat * 0.5).sin() * settle;
+                r.hip = (33.0 * sway + 9.0 * (beat * 2.0).sin()) * settle;
+                r.lean = (-0.048 * sway + 0.014 * roll) * settle;
+                r.turn = 0.24 * sway * settle;
+                r.tilt = (0.15 * sway + 0.05 * roll) * settle;
+                r.stretch = 1.0 - 0.048 * (beat * 2.0).cos().max(0.0) * settle + 0.018 * settle;
+                r.lift = 20.0 * (beat * 2.0 + PI).cos().max(0.0) * settle;
+                r.look = [(-sway * 0.38 * settle).clamp(-0.6, 0.6), 0.05];
+                r.head_look = [-sway * 0.55 * settle, 0.04];
+                r.blink = (0.86 * bump(t % 3.8, 1.5, 2.2)).max(r.blink);
+                r.smile = 0.90;
+                r.brow = 0.42 + 0.18 * roll;
+                r.blush = 0.78;
+            }
         }
         Action::Jump => {
             r.art = stand_art;
@@ -463,13 +899,19 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
             r.blush = 0.58;
         }
         Action::Spin => {
+            // Dynamic 2.5D rhythmic sway-turn hop (no flat-paper 360° squash!).
             r.art = stand_art;
-            r.turn = TAU * smooth(t / 1.28);
-            r.lift = 20.0 * bump(t, 0.08, 1.22);
-            r.tilt = 0.08 * (t * PI / 0.75).sin() * (1.0 - t / 1.5).max(0.0);
-            r.smile = 0.84;
-            r.brow = 0.45;
-            r.blush = 0.62;
+            let env = bump(t, 0.0, 2.4);
+            let s = (t * TAU / 2.4).sin();
+            r.turn = 0.30 * s * env;
+            r.shift = 24.0 * s * env;
+            r.hip = 24.0 * s * env;
+            r.lean = -0.036 * s * env;
+            r.lift = 22.0 * (t * TAU / 1.2).sin().abs() * env;
+            r.tilt = 0.13 * s * env;
+            r.smile = 0.88 * env + 0.18;
+            r.brow = 0.48 * env;
+            r.blush = 0.68 * env;
         }
         Action::Stretch => {
             let up = bump(t, 0.0, 2.6);
@@ -536,29 +978,42 @@ mod tests {
 
     #[test]
     fn every_move_stays_in_the_window_and_ends_facing_us() {
-        for (action, name) in Action::ALL {
-            assert_eq!(Action::named(name), Some(action));
-            let steps = (action.seconds() / 0.02) as usize;
-            for i in 0..=steps {
-                let t = i as f32 * 0.02;
-                let r = pose(t, [0.3, 0.1], Mood::default(), Some((action, t)));
+        for character in [
+            Character::Sali,
+            Character::Molly,
+            Character::Maya,
+            Character::Chloe,
+        ] {
+            let mood = Mood {
+                character,
+                ..Default::default()
+            };
+            for (action, name) in Action::ALL {
+                assert_eq!(Action::named(name), Some(action));
+                let steps = (action.seconds() / 0.02) as usize;
+                for i in 0..=steps {
+                    let t = i as f32 * 0.02;
+                    let r = pose(t, [0.3, 0.1], mood, Some((action, t)));
+                    assert!(
+                        1500.0 * r.stretch + r.lift < 1685.0,
+                        "{character:?} {name} is too tall at {t}"
+                    );
+                    assert!(
+                        r.lean.abs() < 0.08 && r.stretch > 0.8,
+                        "{character:?} {name} at {t}"
+                    );
+                    assert!(
+                        r.turn.cos() > 0.90,
+                        "{character:?} {name} flattens sideways at {t}"
+                    );
+                    assert!(r.lift >= -0.01, "{character:?} {name} sinks at {t}");
+                }
+                let end = pose(9.0, [0.0; 2], mood, Some((action, action.seconds())));
                 assert!(
-                    1500.0 * r.stretch + r.lift < 1685.0,
-                    "{name} is too tall at {t}"
+                    end.turn.cos() > 0.99 && end.lift < 12.0,
+                    "{character:?} {name} does not land"
                 );
-                assert!(r.lean.abs() < 0.08 && r.stretch > 0.8, "{name} at {t}");
-                assert!(r.lift >= -0.01, "{name} sinks at {t}");
             }
-            let end = pose(
-                9.0,
-                [0.0; 2],
-                Mood::default(),
-                Some((action, action.seconds())),
-            );
-            assert!(
-                end.turn.cos() > 0.99 && end.lift < 12.0,
-                "{name} does not land"
-            );
         }
     }
 

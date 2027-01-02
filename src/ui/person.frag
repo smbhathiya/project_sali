@@ -130,10 +130,11 @@ vec4 sali(vec2 p) {
         return back_c;
     }
 
-    // 2.5D spherical face parallax: nose, eyes and lips rotate forward across cheeks & hair.
+    // 2.5D spherical face parallax: wide smooth dome so left and right eyes never squash
+    // differentially against each other when turning her head toward the cursor.
     vec2 middle = mix((eyes[0].xy + eyes[1].xy) * 0.5, mouth.xy, 0.42);
-    float face_depth = exp(-dot(q - middle, q - middle) * scale * scale / 6800.0);
-    q -= vec2(head_look.x * 13.0, head_look.y * 9.0) * face_depth / scale;
+    float face_depth = exp(-dot(q - middle, q - middle) * scale * scale / 26000.0);
+    q -= vec2(head_look.x * 6.5, head_look.y * 4.5) * face_depth / scale;
 
     vec2 straight_cs = vec2(face_rot.x, -face_rot.y);
     vec2 back_cs = face_rot;
@@ -155,74 +156,20 @@ vec4 sali(vec2 p) {
         }
     }
 
-    vec4 lid_color = vec4(0.0);
     vec4 mouth_color = vec4(0.0);
     float corneal_glint = 0.0;
     float cheek_blush = 0.0;
+    float lid_crease = 0.0;
 
-    // Realistic eyes: sclera-contained iris glide, wet corneal glint, upper-lid gaze follow,
-    // happy Duchenne lower-lid squint, and 3D-shaded eyelids + curved lashes.
+    // Realistic 2.5D eyes: parallel converged foveal iris glide, wet corneal glint, and true
+    // UV-warped upper-eyelid descent (stretches her actual 3D-lit upper-lid skin & bangs smoothly
+    // across the eye during blinks — zero flat sticker ovals, zero skin painted over hair!).
     for (int i = 0; i < 2; i++) {
         vec2 e = apply_rot(straight_cs, q - eyes[i].xy) / eyes[i].zw;
         float r = dot(e, e);
-        if (r > 2.3) continue;
+        if (r > 2.4) continue;
         float soft = max(pixel / scale / eyes[i].w, 0.035);
         float socket = 1.0 - smoothstep(0.95 - soft, 1.03 + soft, length(e * vec2(1.04, 1.02)));
-
-        float down_follow = max(look.y, 0.0) * 0.22;
-        float open_arch = (-1.04 + down_follow) * (1.0 - 0.28 * e.x * e.x);
-        // Happy squinting blinks curve gently, while normal blinks meet the lower lid cleanly.
-        float happy_curve = clamp(smile, 0.0, 1.0) * 0.22;
-        float closed_arch = (0.93 - 0.10 * happy_curve) - (0.24 - 0.36 * happy_curve) * e.x * e.x;
-        float upper_lid = mix(open_arch, closed_arch, blink);
-        float lid_active = smoothstep(0.01, 0.12, blink + down_follow * 0.8);
-
-        if (lid_active > 0.005 && socket > 0.005) {
-            // Preserve the natural upper socket crease at the top & shade with warm 3D curvature.
-            float top_feather = smoothstep(-1.02, -0.68, e.y);
-            float sphere = (0.85 + 0.15 * (1.0 - 0.72 * e.x * e.x))
-                         * mix(0.84, 0.98, smoothstep(-0.95, 0.55, e.y));
-            vec3 base_skin = skin_color * vec3(0.94, 0.87, 0.83);
-            vec3 tone = base_skin * sphere;
-            tone = mix(tone, base_skin * vec3(1.01, 0.81, 0.77), 0.38 * smoothstep(-0.1, 0.82, e.y));
-
-            float closed = socket * top_feather
-                         * (1.0 - smoothstep(upper_lid - soft, upper_lid + soft, e.y))
-                         * lid_active;
-            float outer = e.x * ((i == 0) ? -1.0 : 1.0);
-            float lash_w = mix(0.08, 0.145, smoothstep(-0.6, 0.85, outer));
-            float lash = (1.0 - smoothstep(lash_w * 0.45, lash_w + soft, abs(e.y - upper_lid)))
-                       * (1.0 - smoothstep(0.86, 1.04, abs(e.x)))
-                       * smoothstep(0.06, 0.22, blink);
-            vec3 lash_rgb = vec3(0.11, 0.055, 0.045);
-            float a_top = max(closed, lash * 0.96);
-            if (a_top > lid_color.a) {
-                lid_color = vec4(mix(tone, lash_rgb, clamp(lash * 1.15, 0.0, 1.0)), a_top);
-            }
-        }
-
-        // Duchenne happy smile lower-lid cheek push.
-        if (smile > 0.08 && blink < 0.85 && socket > 0.005) {
-            float lower_lid = 0.98 - 0.22 * e.x * e.x - smile * 0.20 * (1.0 - 0.45 * e.x * e.x);
-            float cov_bot = socket
-                * smoothstep(lower_lid - soft * 1.3, lower_lid + soft * 1.3, e.y)
-                * smoothstep(0.08, 0.45, smile)
-                * (1.0 - blink);
-            if (cov_bot > 0.005) {
-                vec3 cheek_tone = skin_color * vec3(1.01, 0.84, 0.80);
-                lid_color = vec4(
-                    mix(lid_color.rgb, cheek_tone, cov_bot / max(lid_color.a + cov_bot, 0.001)),
-                    max(lid_color.a, cov_bot)
-                );
-            }
-        }
-
-        // Calibrated human foveal iris shift: compensates for pre-drawn gaze bias and clamps
-        // eye-in-socket angle so irises never roll unnaturally into white-sclera corners.
-        vec2 eye_aim = clamp(look, vec2(-0.50, -0.38), vec2(0.50, 0.42));
-        vec2 eye_shift = eye_aim - eye_bias;
-        vec2 gp = (e - (vec2(-0.22, -0.24) + eye_aim * 0.09)) / vec2(0.11, 0.09);
-        corneal_glint = max(corneal_glint, exp(-dot(gp, gp) * 2.2) * socket * (1.0 - blink));
 
         // Soft rosy Pixar cheek-blush zone right below each outer cheekbone.
         if (blush > 0.01) {
@@ -231,8 +178,52 @@ vec4 sali(vec2 p) {
             cheek_blush = max(cheek_blush, exp(-dot(bc, bc) * 1.6));
         }
 
-        float inside = clamp(1.0 - r, 0.0, 1.0);
-        q -= eye_shift * vec2(0.26, 0.21) * eyes[i].zw * inside * inside * 1.38;
+        // Parallel converged iris glide (fades smoothly out as eyelids close).
+        float open_eye = 1.0 - smoothstep(0.18, 0.75, blink);
+        vec2 eye_aim = clamp(look, vec2(-1.0), vec2(1.0)) * vec2(0.19, 0.14);
+        vec2 eye_shift = clamp(eye_aim - eye_bias * 0.28, vec2(-0.21, -0.16), vec2(0.22, 0.16)) * open_eye;
+        vec2 gp = (e - (vec2(-0.22, -0.24) + eye_shift * 0.45)) / vec2(0.11, 0.09);
+        corneal_glint = max(corneal_glint, exp(-dot(gp, gp) * 2.2) * socket * (1.0 - smoothstep(0.15, 0.55, blink)));
+
+        if (r < 1.0 && open_eye > 0.01) {
+            float inside = 1.0 - r;
+            q -= apply_rot(back_cs, eye_shift * eyes[i].zw) * (inside * inside);
+        }
+
+        // Real UV-warped upper-eyelid blink descent using her actual local upper-eyelid skin.
+        if (blink > 0.015 && abs(e.x) < 1.18 && abs(e.y) < 1.50) {
+            float horiz = 1.0 - smoothstep(0.82, 1.15, abs(e.x));
+            if (horiz > 0.002) {
+                float arch = 1.0 - 0.26 * min(e.x * e.x, 1.2);
+                float top_y = -1.02 * arch;
+                float bot_y = 0.90 * arch;
+                float eff_b = blink * horiz;
+                float lid_y = mix(top_y, bot_y, eff_b);
+                float anchor_top = -1.42;
+                float skin_src_end = top_y - 0.04;
+
+                if (e.y > anchor_top && e.y < bot_y + 0.12) {
+                    float src_ey;
+                    if (e.y <= lid_y) {
+                        float tu = (e.y - anchor_top) / max(lid_y - anchor_top, 0.05);
+                        src_ey = anchor_top + tu * (0.82 + 0.18 * tu) * (skin_src_end - anchor_top);
+                        float d_line = abs(e.y - lid_y);
+                        lid_crease = max(
+                            lid_crease,
+                            (1.0 - smoothstep(0.015, 0.095 + soft, d_line))
+                                * smoothstep(0.28, 0.85, eff_b)
+                                * horiz
+                                * 0.52
+                        );
+                    } else {
+                        float tb = (e.y - lid_y) / max(bot_y + 0.12 - lid_y, 0.08);
+                        src_ey = mix(top_y + 0.12, bot_y + 0.12, tb);
+                    }
+                    float dy_lid = (src_ey - e.y) * eyes[i].w * smoothstep(0.01, 0.09, eff_b);
+                    q += apply_rot(back_cs, vec2(0.0, dy_lid));
+                }
+            }
+        }
     }
 
     // Mouth: subtle smile/worry corner curvature + vowel-shaped articulated jaw & teeth/tongue.
@@ -283,13 +274,15 @@ vec4 sali(vec2 p) {
         float glow = blush * cheek_blush * skin_mask * 0.34;
         c.rgb = mix(c.rgb, vec3(0.98, 0.40, 0.43) * c.a, glow);
     }
-    // Apply wet corneal glint only over dark iris/pupil pixels not covered by eyelids.
+    // Apply wet corneal glint only over dark iris/pupil pixels when eyes are open.
     float iris_dark = 1.0 - smoothstep(0.14, 0.34, dot(c.rgb, vec3(0.333)));
-    c.rgb += vec3(0.26, 0.25, 0.24) * corneal_glint * iris_dark * (1.0 - lid_color.a) * c.a;
+    c.rgb += vec3(0.26, 0.25, 0.24) * corneal_glint * iris_dark * c.a;
 
-    // Premultiplied-safe facial overlays + subtle 3D wrap shading during spins.
+    // Soft natural lash-crease shadow along closed eyelid + premultiplied-safe mouth overlay.
+    if (lid_crease > 0.002) {
+        c.rgb = mix(c.rgb, vec3(0.14, 0.07, 0.06) * c.a, lid_crease);
+    }
     c.rgb = mix(c.rgb, mouth_color.rgb * c.a, mouth_color.a);
-    c.rgb = mix(c.rgb, lid_color.rgb * c.a, lid_color.a);
     c.rgb *= 1.0 - 0.12 * (1.0 - turn);
     return c;
 }
