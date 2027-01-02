@@ -30,8 +30,10 @@ pub struct People {
     /// Who gets the files, when several people do.
     ticked: Vec<Key>,
     safety: bool,
-    /// You pressed Clear, and haven't confirmed it yet.
-    clearing: bool,
+    /// You want to clear the chat (false) or delete it (true), and haven't confirmed it yet.
+    clearing: Option<bool>,
+    /// What you look for in the list.
+    find: String,
     problem: Option<String>,
     player: Player,
     recording: Option<Recording>,
@@ -44,7 +46,8 @@ enum Pressed {
     Open(To),
     Back,
     Safety,
-    Clear,
+    /// Or delete the whole chat.
+    Clear(bool),
     Checked(Key, bool),
     Blocked(Key, bool),
     Retry(To, String),
@@ -76,7 +79,8 @@ impl People {
             picked: Default::default(),
             ticked: vec![],
             safety: false,
-            clearing: false,
+            clearing: None,
+            find: String::new(),
             problem: None,
             player: Player::default(),
             recording: None,
@@ -217,7 +221,7 @@ impl People {
     pub fn go_to(&mut self, to: To) {
         self.open = Some(to);
         self.safety = false;
-        self.clearing = false;
+        self.clearing = None;
         self.problem = None;
         self.input.clear();
         self.files.clear();
@@ -281,7 +285,7 @@ impl People {
         let mut pressed = None;
         match self.open {
             None if !self.files.is_empty() => self.send_to_several(ui, &lan),
-            None => lan.read(|s| list(ui, s, &mut pressed)),
+            None => lan.read(|s| list(ui, s, &mut self.find, &mut pressed)),
             Some(to) => {
                 lan.mark_read(to);
                 self.conversation(ui, &lan, to, &mut pressed);
@@ -292,8 +296,8 @@ impl People {
             Some(Pressed::Open(to)) => self.go_to(to),
             Some(Pressed::Back) if self.safety => self.safety = false,
             Some(Pressed::Back) => (self.open, self.recording) = (None, None),
-            Some(Pressed::Safety) => (self.safety, self.clearing) = (true, false),
-            Some(Pressed::Clear) => self.clearing = true,
+            Some(Pressed::Safety) => (self.safety, self.clearing) = (true, None),
+            Some(Pressed::Clear(whole)) => self.clearing = Some(whole),
             Some(Pressed::Checked(key, on)) => lan.set_checked(key, on),
             Some(Pressed::Blocked(key, on)) => lan.set_blocked(key, on),
             Some(Pressed::Retry(to, id)) => lan.retry(to, &id),
@@ -490,13 +494,33 @@ impl People {
             lan.read(|s| safety(ui, s, key, pressed));
             return;
         }
-        if self.clearing {
-            let detail = "This deletes the messages from your PC only. Files you received stay, and files that aren't finished stop. It can't be undone.";
-            let answer = theme::sure(ui, "Clear this chat?", detail, "Clear chat");
-            if answer == Some(true) {
-                lan.clear(to);
+        if let Some(whole) = self.clearing {
+            let (question, yes) = if whole {
+                ("Delete this chat?", "Delete chat")
+            } else {
+                ("Clear this chat?", "Clear chat")
+            };
+            let rest = "Files you received stay, and files that aren't finished stop. It can't be undone.";
+            let detail = if whole {
+                format!("The person and all messages leave your PC, but not theirs. They come back to the list when they are online. {rest}")
+            } else {
+                format!("This deletes the messages from your PC only. {rest}")
+            };
+            let answer = theme::sure(ui, question, &detail, yes);
+            if answer.is_some() {
+                self.clearing = None;
             }
-            self.clearing = answer.is_none();
+            match (answer, to) {
+                (Some(true), To::Person(key)) if whole => {
+                    lan.delete(key);
+                    (self.open, self.recording) = (None, None);
+                    self.input.clear();
+                    self.files.clear();
+                    return;
+                }
+                (Some(true), _) => lan.clear(to),
+                _ => {}
+            }
         }
         let staged = (self.files.len() as f32 * 36.0).min(118.0);
         let height = (ui.available_height() - 62.0 - staged).max(90.0);
@@ -532,7 +556,7 @@ impl People {
         };
         if blocked {
             ui.label(theme::quiet(
-                "You blocked this person. Unblock them under Safety.",
+                "You blocked this person. Unblock them under Safety, the shield above.",
             ));
             return;
         }
@@ -565,7 +589,7 @@ impl People {
                     let clicked = theme::filled(ui, icon::SEND, "Send", ready).clicked();
                     let add = theme::icon_button(ui, icon::ATTACH, "Add something");
                     egui::Popup::menu(&add).show(|ui| {
-                        ui.set_min_width(190.0);
+                        ui.set_width(190.0);
                         if item(ui, icon::PAGE, "Files") {
                             *pressed = Some(Pressed::Pick);
                         }
@@ -630,7 +654,13 @@ fn item(ui: &mut Ui, picture: char, text: &str) -> bool {
     ui.add(button.frame_when_inactive(false).min_size(size)).clicked()
 }
 
-fn list(ui: &mut Ui, s: &State, pressed: &mut Option<Pressed>) {
+/// Does a name or a message have these words? They are in small letters.
+fn has(name: &str, chat: &Chat, words: &str) -> bool {
+    let in_it = |text: &str| text.to_lowercase().contains(words);
+    in_it(name) || chat.messages.iter().any(|m| in_it(&m.text))
+}
+
+fn list(ui: &mut Ui, s: &State, find: &mut String, pressed: &mut Option<Pressed>) {
     let online = s.people.iter().filter(|p| p.online()).count();
     let text = match online {
         _ if !s.on => "You're offline.".to_string(),
@@ -642,6 +672,25 @@ fn list(ui: &mut Ui, s: &State, pressed: &mut Option<Pressed>) {
     theme::says(ui, &text);
     me(ui, s, pressed);
     ui.add_space(6.0);
+    let mut people: Vec<_> = s.people.iter().filter(|p| p.is_shown()).collect();
+    if people.is_empty() && s.everyone.messages.is_empty() {
+        find.clear();
+    } else {
+        ui.horizontal(|ui| {
+            ui.set_min_height(30.0);
+            let c = theme::colors(ui);
+            ui.label(theme::symbol(icon::SEARCH, 15.0).color(c.muted));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !find.is_empty() && theme::icon_button(ui, icon::CLOSE, "Show everybody").clicked() {
+                    find.clear();
+                }
+                let input = TextEdit::singleline(find).hint_text("Search people and messages");
+                ui.add(input.char_limit(64).desired_width(f32::INFINITY));
+            });
+        });
+        ui.add_space(4.0);
+    }
+    let words = find.trim().to_lowercase();
     ScrollArea::vertical()
         .id_salt("people")
         .auto_shrink(false)
@@ -653,11 +702,15 @@ fn list(ui: &mut Ui, s: &State, pressed: &mut Option<Pressed>) {
                 ));
                 ui.add_space(6.0);
             }
-            if row(ui, "Everyone", None, &s.everyone, "Sends to everybody online") {
+            people.retain(|p| has(&p.name, &p.chat, &words));
+            let everyone = has("Everyone", &s.everyone, &words);
+            if !everyone && people.is_empty() {
+                ui.label(theme::quiet("Nothing found."));
+            }
+            if everyone && row(ui, "Everyone", None, &s.everyone, "Sends to everybody online") {
                 *pressed = Some(Pressed::Open(To::Everyone));
             }
             // Online people first, then by name.
-            let mut people: Vec<_> = s.people.iter().collect();
             ui.add_space(4.0);
             people.sort_by_key(|p| (p.blocked, !p.online(), p.name.to_lowercase()));
             for p in people {
@@ -673,9 +726,13 @@ fn list(ui: &mut Ui, s: &State, pressed: &mut Option<Pressed>) {
                 ui.add_space(4.0);
             }
         });
-    if theme::filled(ui, icon::UPLOAD, "Send files", online > 0).clicked() {
-        *pressed = Some(Pressed::Pick);
-    }
+    ui.horizontal(|ui| {
+        if theme::filled(ui, icon::UPLOAD, "Send files", online > 0).clicked() {
+            *pressed = Some(Pressed::Pick);
+        }
+        let c = theme::colors(ui);
+        theme::icon_line(ui, icon::LOCK, c.good, theme::quiet("Always encrypted"));
+    });
 }
 
 /// You, and the switch between online and offline.
@@ -832,9 +889,16 @@ fn header(ui: &mut Ui, s: &State, to: To, safety: bool, pressed: &mut Option<Pre
             },
         };
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if !safety {
+                let tip = if s.on { "You are online. Go offline" } else { "You are offline. Go online" };
+                if theme::switch(ui, s.on, "You are online").on_hover_text(tip).clicked() {
+                    *pressed = Some(Pressed::Online(!s.on));
+                }
+                ui.label(muted("You"));
+            }
             if matches!(to, To::Person(_))
                 && !safety
-                && theme::subtle_button(ui, icon::SHIELD, "Safety").clicked()
+                && theme::icon_button(ui, icon::SHIELD, "Safety").clicked()
             {
                 *pressed = Some(Pressed::Safety);
             }
@@ -842,18 +906,32 @@ fn header(ui: &mut Ui, s: &State, to: To, safety: bool, pressed: &mut Option<Pre
                 To::Everyone => Some(&s.everyone),
                 To::Person(key) => s.person(key).map(|p| &p.chat),
             };
-            if !safety
-                && chat.is_some_and(|c| !c.messages.is_empty())
-                && theme::icon_button(ui, icon::DELETE, "Clear chat").clicked()
-            {
-                *pressed = Some(Pressed::Clear);
-            }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.scope(|ui| {
-                    ui.set_max_width(ui.available_width() - 60.0);
-                    ui.add(Label::new(strong(name).size(15.0)).truncate());
+            let full = chat.is_some_and(|c| !c.messages.is_empty());
+            // Somebody you blocked stays in the list, so you can unblock them.
+            let person = match to {
+                To::Everyone => false,
+                To::Person(key) => s.person(key).is_some_and(|p| !p.blocked),
+            };
+            if !safety && (full || person) {
+                let delete = theme::icon_button(ui, icon::DELETE, "Clear or delete");
+                egui::Popup::menu(&delete).show(|ui| {
+                    ui.set_width(190.0);
+                    if full && item(ui, icon::CLOSE, "Clear messages") {
+                        *pressed = Some(Pressed::Clear(false));
+                    }
+                    if person && item(ui, icon::DELETE, "Delete chat") {
+                        *pressed = Some(Pressed::Clear(true));
+                    }
                 });
-                ui.label(muted(about));
+            }
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // Without the second line, the name is in the middle.
+                ui.add_space(if about.is_empty() { 8.0 } else { 0.0 });
+                ui.add(Label::new(strong(name).size(15.0)).truncate());
+                if !about.is_empty() {
+                    ui.label(muted(about));
+                }
             });
         });
     });
