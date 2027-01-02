@@ -21,5 +21,5 @@ Sali is a small desktop companion for Windows.
 - **Monitor** shows the graphics card, and the temperature on PCs that share it.
 - **People:** voice messages, a picture of your screen, and the text you copied.
 - Sali tells you when the internet is gone and when it is back.
-- The girl dozes late at night and dances after a cleaning.
+- The girl has new poses: she waves, sits and stands in more ways, and lands on the floor when you drop her. She dozes late at night and dances after a cleaning.
 - Buttons have no needless arrows any more.
