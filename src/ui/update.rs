@@ -85,7 +85,7 @@ impl Update {
 
     /// Call this often.
     pub fn poll(&mut self, ctx: &Context) -> Happened {
-        let resting = matches!(self.state, State::Idle | State::Newest);
+        let resting = matches!(self.state, State::Idle | State::Newest | State::Failed(None, _));
         let due = self.checked.is_none_or(|t| t.elapsed() > AGAIN);
         if resting && due && std::env::var_os(update::DISABLE).is_none() {
             self.check(ctx, false);
@@ -287,6 +287,20 @@ mod tests {
             assert_eq!(matches!(u.state, State::Failed(None, _)), asked);
             assert!(!u.has_card());
         }
+    }
+
+    #[test]
+    fn a_failed_check_is_not_the_last_one() {
+        let Some(long_ago) = Instant::now().checked_sub(AGAIN + Duration::from_secs(1)) else {
+            return; // This PC was only just turned on.
+        };
+        let failed = || State::Failed(None, "offline".into());
+        let mut u = Update::with(failed());
+        u.poll(&Context::default());
+        assert!(matches!(u.state, State::Failed(..)), "not at once");
+        u.checked = Some(long_ago);
+        u.poll(&Context::default());
+        assert!(matches!(u.state, State::Checking(false, _)));
     }
 
     #[test]

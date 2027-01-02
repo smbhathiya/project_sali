@@ -215,7 +215,8 @@ fn unpack(zip: &Path, folder: &Path) -> Result<()> {
     let mut archive = zip::ZipArchive::new(file).context("Whisper can't be unpacked")?;
     for i in 0..archive.len() {
         let mut inside = archive.by_index(i).context("Whisper can't be unpacked")?;
-        let name = inside.name().rsplit('/').next().unwrap_or("").to_string();
+        let name = inside.name().context("Whisper can't be unpacked")?;
+        let name = name.rsplit('/').next().unwrap_or("").to_string();
         let library = name.starts_with("ggml") && name.ends_with(".dll");
         let plain = name
             .chars()
@@ -1035,6 +1036,28 @@ mod tests {
                 (random * loud(i as f32 / RATE as f32)) as i16
             })
             .collect()
+    }
+
+    #[test]
+    fn takes_only_the_libraries_out_of_the_archive() {
+        use std::io::Write;
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("program.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        let how = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let text = "library ".repeat(500);
+        for name in ["Release/whisper.dll", "Release/ggml-cpu.dll", "Release/main.exe", "../ggml-evil/x.exe"] {
+            zip.start_file(name, how).unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let out = folder.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        unpack(&file, &out).unwrap();
+        let mut names: Vec<_> = std::fs::read_dir(&out).unwrap().map(|f| f.unwrap().file_name()).collect();
+        names.sort();
+        assert_eq!(names, ["ggml-cpu.dll", "whisper.dll"]);
+        assert_eq!(std::fs::read_to_string(out.join("whisper.dll")).unwrap(), text);
     }
 
     #[test]

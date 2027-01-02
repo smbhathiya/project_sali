@@ -43,6 +43,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     if !windows::is_first_instance() {
+        windows::call_first_instance();
         return Ok(());
     }
     eframe::run_native(

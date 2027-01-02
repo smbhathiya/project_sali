@@ -143,6 +143,8 @@ enum Tab {
 }
 
 enum Command {
+    /// You opened Sali while she was already running.
+    Show,
     ShowHideAvatar,
     Panel,
     Open(Tab),
@@ -302,6 +304,11 @@ fn tray(ctx: &Context) -> anyhow::Result<(TrayIcon, Receiver<Command>)> {
         let _ = menu_tx.send(command);
         menu_ctx.request_repaint();
     })));
+    let (again_tx, again_ctx) = (tx.clone(), ctx.clone());
+    windows::when_started_again(move || {
+        let _ = again_tx.send(Command::Show);
+        again_ctx.request_repaint();
+    });
     let click_ctx = ctx.clone();
     TrayIconEvent::set_event_handler(Some(move |event| {
         if let TrayIconEvent::Click {
@@ -643,9 +650,7 @@ impl App {
                 });
             }
         }
-        if unread == 0 {
-            self.notices.forget_chats();
-        }
+        self.notices.forget_chats(|to| self.people.is_read(to));
         if unread != self.unread {
             let text = match unread {
                 0 => "Sali".to_string(),
@@ -780,6 +785,13 @@ impl App {
                 self.panel = !self.panel && !just_now;
             }
             Command::Open(tab) => self.open(tab),
+            Command::Show => {
+                if !self.shown {
+                    self.shown = true;
+                    self.clean_frames = 3;
+                }
+                self.open(self.tab);
+            }
             Command::Quit => {
                 self.toolbox.week.save();
                 self.quitting = true;

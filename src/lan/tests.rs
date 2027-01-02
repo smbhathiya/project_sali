@@ -564,3 +564,38 @@ fn part_speed() {
         speed(if sync { "disk, flushed" } else { "disk" }, start);
     }
 }
+
+#[test]
+fn going_offline_is_seen_at_once_and_keeps_the_chats() {
+    let (a, b) = (node("Amal"), node("Bimal"));
+    assert!(!a.lan.read(State::is_new));
+    a.sees(&b);
+    let (to_a, to_b) = (To::Person(a.key()), To::Person(b.key()));
+    a.lan.send(to_b, "before").unwrap();
+    until("it arrives", || b.texts(to_a) == ["before"]);
+    let old = b.session().port;
+    b.lan.stop();
+    // These test PCs never forget each other by silence, so only the farewell can do this.
+    until("Amal sees it", || !a.online(b.key()));
+    assert!(!b.online(a.key()));
+    assert!(b.lan.read(|s| !s.on && !s.is_new()));
+    assert_eq!(b.texts(to_a), ["before"]);
+    a.lan.send(to_b, "while away").unwrap();
+    until("it fails", || a.last(to_b).missing.len() == 1);
+
+    // Offline stays offline after a restart.
+    let again = Lan::open(b.file.clone(), config(), || {}).unwrap();
+    assert!(again.read(|s| !s.on && !s.is_new()));
+
+    b.lan.start("Bimal");
+    a.sees(&b);
+    a.lan.left(b.key(), old);
+    assert!(a.online(b.key()), "a late farewell changes nothing");
+}
+
+#[test]
+fn chat_that_was_never_on_is_new() {
+    let folder = tempfile::tempdir().unwrap();
+    let lan = Lan::open(folder.path().join("chats.dat"), config(), || {}).unwrap();
+    assert!(lan.read(State::is_new));
+}

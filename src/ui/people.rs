@@ -48,7 +48,7 @@ enum Pressed {
     Checked(Key, bool),
     Blocked(Key, bool),
     Retry(To, String),
-    TurnOff,
+    Online(bool),
     Pick,
     File(To, Act),
 }
@@ -182,7 +182,7 @@ impl People {
                     "Chat and share files on this network",
                 );
                 ui.label(muted(
-                    "People on this network who use Sali will see your name and icon. Everything you send is encrypted. You can change this later under People.",
+                    "People on this network who use Sali will see your name and icon. Everything you send is encrypted. You can go offline at any time under People.",
                 ));
             });
             ui.add_space(6.0);
@@ -244,6 +244,16 @@ impl People {
         })
     }
 
+    /// Is there nothing new in this chat?
+    pub fn is_read(&self, to: To) -> bool {
+        self.lan.as_ref().is_ok_and(|l| {
+            l.read(|s| match to {
+                To::Everyone => s.everyone.unread == 0,
+                To::Person(key) => s.person(key).is_none_or(|p| p.blocked || p.chat.unread == 0),
+            })
+        })
+    }
+
     pub fn unread(&self) -> usize {
         self.lan.as_ref().map_or(0, |l| l.read(State::unread))
     }
@@ -260,11 +270,14 @@ impl People {
                 return;
             }
         };
-        if !lan.read(|s| s.on) {
+        if lan.read(State::is_new) {
             self.turn_on(ui, &lan);
             return;
         }
-        self.collect(ui);
+        let online = lan.read(|s| s.on);
+        if online {
+            self.collect(ui);
+        }
         let mut pressed = None;
         match self.open {
             None if !self.files.is_empty() => self.send_to_several(ui, &lan),
@@ -284,7 +297,12 @@ impl People {
             Some(Pressed::Checked(key, on)) => lan.set_checked(key, on),
             Some(Pressed::Blocked(key, on)) => lan.set_blocked(key, on),
             Some(Pressed::Retry(to, id)) => lan.retry(to, &id),
-            Some(Pressed::TurnOff) => lan.stop(),
+            Some(Pressed::Online(true)) => lan.start(&lan.read(|s| s.name.clone())),
+            Some(Pressed::Online(false)) => {
+                lan.stop();
+                self.files.clear();
+                self.problem = None;
+            }
             Some(Pressed::Pick) => {
                 let (picked, ctx) = (self.picked.clone(), ui.ctx().clone());
                 shell::pick(false, move |files| {
@@ -306,7 +324,7 @@ impl People {
                 }
             },
         }
-        let over = ui.input(|i| !i.raw.hovered_files.is_empty());
+        let over = online && ui.input(|i| !i.raw.hovered_files.is_empty());
         if over {
             let c = theme::colors(ui);
             let (rect, p) = (ui.max_rect(), ui.painter());
@@ -518,6 +536,18 @@ impl People {
             ));
             return;
         }
+        if !lan.read(|s| s.on) {
+            ui.horizontal(|ui| {
+                if theme::filled(ui, icon::POWER, "Go online", true).clicked() {
+                    *pressed = Some(Pressed::Online(true));
+                }
+                ui.label(theme::quiet("You're offline."));
+            });
+            if let Some(problem) = lan.read(|s| s.problem.clone()) {
+                ui.label(strong(problem));
+            }
+            return;
+        }
         let c = theme::colors(ui);
         Frame::new()
             .fill(c.card)
@@ -603,17 +633,21 @@ fn item(ui: &mut Ui, picture: char, text: &str) -> bool {
 fn list(ui: &mut Ui, s: &State, pressed: &mut Option<Pressed>) {
     let online = s.people.iter().filter(|p| p.online()).count();
     let text = match online {
-        0 => "Nobody else is here yet.".to_string(),
+        _ if !s.on => "You're offline.".to_string(),
+        0 if s.people.is_empty() => "Nobody else is here yet.".into(),
+        0 => "Nobody else is online.".into(),
         1 => "1 person is online.".into(),
         n => format!("{n} people are online."),
     };
     theme::says(ui, &text);
+    me(ui, s, pressed);
+    ui.add_space(6.0);
     ScrollArea::vertical()
         .id_salt("people")
         .auto_shrink(false)
         .max_height(ui.available_height() - 40.0)
         .show(ui, |ui| {
-            if s.people.is_empty() {
+            if s.people.is_empty() && s.on {
                 ui.label(theme::quiet(
                     "Open Sali on another PC on this network and turn on chat there. Guest Wi-Fi often keeps PCs apart.",
                 ));
@@ -629,28 +663,47 @@ fn list(ui: &mut Ui, s: &State, pressed: &mut Option<Pressed>) {
             for p in people {
                 let empty = match (p.blocked, p.online()) {
                     (true, _) => "Blocked",
+                    _ if !s.on => "No messages yet",
                     (_, true) => "Online",
                     _ => "Offline",
                 };
-                if row(ui, &shown_name(s, p), Some(p), &p.chat, empty) {
+                if row(ui, &shown_name(s, p), Some((p, s.on)), &p.chat, empty) {
                     *pressed = Some(Pressed::Open(To::Person(p.key)));
                 }
                 ui.add_space(4.0);
             }
         });
+    if theme::filled(ui, icon::UPLOAD, "Send files", online > 0).clicked() {
+        *pressed = Some(Pressed::Pick);
+    }
+}
+
+/// You, and the switch between online and offline.
+fn me(ui: &mut Ui, s: &State, pressed: &mut Option<Pressed>) {
     ui.horizontal(|ui| {
-        if theme::filled(ui, icon::UPLOAD, "Send files", online > 0).clicked() {
-            *pressed = Some(Pressed::Pick);
-        }
+        let (rect, _) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::empty());
+        profile::face(ui, rect.center(), 18.0, &s.name, s.public, &s.look);
+        profile::presence(ui, rect.center(), 18.0, s.on);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if theme::icon_button(ui, icon::POWER, "Turn off chat and sharing").clicked() {
-                *pressed = Some(Pressed::TurnOff);
+            let tip = if s.on { "Go offline" } else { "Go online" };
+            let switch = theme::switch(ui, s.on, "Online");
+            if switch.on_hover_text(tip).clicked() {
+                *pressed = Some(Pressed::Online(!s.on));
             }
-            let (rect, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::empty());
-            profile::face(ui, rect.center(), 13.0, &s.name, s.public, &s.look);
-            ui.add(Label::new(muted(&s.name)).truncate());
+            ui.label(strong(if s.on { "Online" } else { "Offline" }));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.add(Label::new(strong(&s.name).size(15.0)).truncate());
+            });
         });
     });
+    if !s.on {
+        ui.label(muted(
+            "Others see you as offline and can't send you anything. You can still read your chats.",
+        ));
+        if let Some(problem) = &s.problem {
+            ui.label(strong(problem));
+        }
+    }
 }
 
 /// Someone else has this name too, and you never compared this person's safety code.
@@ -672,8 +725,17 @@ fn shown_name(s: &State, p: &Person) -> String {
     }
 }
 
-/// One line of the list. `empty` shows until there are messages.
-fn row(ui: &mut Ui, name: &str, person: Option<&Person>, chat: &Chat, empty: &str) -> bool {
+/// One line of the list. `empty` shows until there are messages. While you are offline
+/// (`false` beside the person), nobody knows who else is online.
+fn row(
+    ui: &mut Ui,
+    name: &str,
+    person: Option<(&Person, bool)>,
+    chat: &Chat,
+    empty: &str,
+) -> bool {
+    let known = person.is_some_and(|(_, known)| known);
+    let person = person.map(|(p, _)| p);
     let c = theme::colors(ui);
     let button = Button::new("")
         .fill(c.card)
@@ -690,7 +752,9 @@ fn row(ui: &mut Ui, name: &str, person: Option<&Person>, chat: &Chat, empty: &st
     match person {
         Some(p) => {
             profile::face(ui, at, 18.0, &p.name, p.key, &p.look);
-            profile::presence(ui, at, 18.0, p.online());
+            if known {
+                profile::presence(ui, at, 18.0, p.online());
+            }
         }
         None => profile::group(ui, at, 18.0),
     }
@@ -753,11 +817,13 @@ fn header(ui: &mut Ui, s: &State, to: To, safety: bool, pressed: &mut Option<Pre
             }
         }
         let (name, about) = match to {
+            To::Everyone if !s.on => ("Everyone", String::new()),
             To::Everyone => {
                 let n = s.people.iter().filter(|p| p.online() && !p.blocked).count();
                 ("Everyone", format!("{n} online"))
             }
             To::Person(key) => match s.person(key) {
+                Some(p) if !s.on => (p.name.as_str(), String::new()),
                 Some(p) => {
                     let state = if p.online() { "online" } else { "offline" };
                     (p.name.as_str(), state.into())

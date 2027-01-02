@@ -586,6 +586,26 @@ pub fn filled(
     response
 }
 
+/// An on/off switch. `name` is for screen readers.
+pub fn switch(ui: &mut Ui, on: bool, name: &str) -> Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(44.0, 24.0), egui::Sense::click());
+    let c = colors(ui);
+    let how = ui.ctx().animate_bool_responsive(response.id, on);
+    let p = ui.painter();
+    p.rect_filled(rect, 12, c.card.lerp_to_gamma(c.good, how));
+    let line = if response.hovered() || response.has_focus() {
+        c.ink
+    } else {
+        c.muted.lerp_to_gamma(c.good, how)
+    };
+    p.rect_stroke(rect, 12, Stroke::new(1.0, line), egui::StrokeKind::Inside);
+    let x = egui::lerp(rect.left() + 12.0..=rect.right() - 12.0, how);
+    let knob = c.muted.lerp_to_gamma(Color32::WHITE, how);
+    p.circle_filled(egui::pos2(x, rect.center().y), 8.0, knob);
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, true, on, name));
+    response
+}
+
 /// Compact soft pill button for secondary actions like "Close".
 pub fn subtle_button(ui: &mut Ui, icon: char, text: &str) -> Response {
     let c = colors(ui);

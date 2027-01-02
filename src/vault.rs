@@ -1,6 +1,7 @@
 //! Keeps chats and notes on disk, encrypted by Windows so that only this Windows user can read them.
 
 use anyhow::{Result, bail};
+use std::io::Write;
 use std::path::Path;
 use windows_sys::Win32::Foundation::LocalFree;
 use windows_sys::Win32::Security::Cryptography::{
@@ -67,6 +68,11 @@ pub fn write(file: &Path, data: &[u8]) -> Result<()> {
         std::fs::create_dir_all(folder)?;
     }
     let new = file.with_extension("new");
-    std::fs::write(&new, run(data, true)?)?;
+    let mut out = std::fs::File::create(&new)?;
+    out.write_all(&run(data, true)?)?;
+    // It must be on the disk before it takes the place of the old one. Otherwise a power cut
+    // could leave an empty file.
+    out.sync_all()?;
+    drop(out);
     Ok(std::fs::rename(new, file)?)
 }

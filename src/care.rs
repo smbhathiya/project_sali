@@ -13,9 +13,9 @@ use windows_sys::Win32::UI::Shell::{
 };
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-/// Here Windows and its Task Manager remember what you turned off.
 /// Sali's own name among the apps that start with Windows.
 const ME: &str = "Sali";
+/// Here Windows and its Task Manager remember what you turned off.
 const CHOSEN: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
 #[derive(Clone, Debug, PartialEq)]

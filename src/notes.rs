@@ -199,8 +199,9 @@ impl Notes {
         match id.and_then(|id| self.saved.notes.iter_mut().find(|n| n.id == id)) {
             Some(note) => {
                 note.text = text;
+                // Only new words: what is done stays done.
+                note.done &= note.reminder == reminder;
                 note.reminder = reminder;
-                note.done = false;
             }
             None => {
                 self.saved.last_id += 1;
@@ -311,6 +312,21 @@ mod tests {
         assert_eq!(n.get(1).unwrap().reminder.unwrap().next, NOW + 5 * DAY);
         n.done(2, NOW + 4 * DAY);
         assert_eq!(n.get(2).unwrap().reminder.unwrap().next, NOW + 7 * DAY);
+    }
+
+    #[test]
+    fn new_words_leave_a_reminder_as_it_is() {
+        let (mut n, _f) = notes();
+        n.put(None, "cal home", Some(Reminder::new(NOW, Repeat::Once)));
+        n.snooze(1, NOW);
+        let later = n.get(1).unwrap().reminder;
+        n.put(Some(1), "call home", later);
+        assert!(n.due(NOW + 9).is_empty() && n.due(NOW + 10).len() == 1);
+        n.done(1, NOW + 10);
+        n.put(Some(1), "call mum", later);
+        assert!(n.get(1).unwrap().done);
+        n.put(Some(1), "call mum", Some(Reminder::new(NOW + DAY, Repeat::Once)));
+        assert!(!n.get(1).unwrap().done);
     }
 
     #[test]

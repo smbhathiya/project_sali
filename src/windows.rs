@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, WAIT_OBJECT_0, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
@@ -19,7 +19,7 @@ use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATU
 use windows_sys::Win32::System::ProcessStatus::{K32EmptyWorkingSet, K32EnumProcesses};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::{
-    CreateMutexW, GetCurrentProcessId, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+    CreateEventW, CreateMutexW, GetCurrentProcessId, INFINITE, SetEvent, WaitForSingleObject, GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
     QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
@@ -385,6 +385,49 @@ pub fn is_first_instance() -> bool {
     }
 }
 
+/// Both copies of Sali find the same signal by this name.
+const STARTED_AGAIN: &str = "Local\\ProjectSaliStartedAgain";
+
+fn signal(name: &str) -> HANDLE {
+    let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+    // SAFETY: `name` is null-terminated. The signal turns itself off after each wait.
+    unsafe { CreateEventW(std::ptr::null(), 0, 0, name.as_ptr()) }
+}
+
+/// Runs `then` each time somebody starts Sali while this copy is running.
+pub fn when_started_again(then: impl Fn() + Send + 'static) {
+    wait_for(STARTED_AGAIN, then);
+}
+
+fn wait_for(name: &str, then: impl Fn() + Send + 'static) {
+    // A number, because a handle may be used on any thread but Rust can't know that.
+    let signal = signal(name) as usize;
+    std::thread::spawn(move || {
+        // SAFETY: the handle stays open until the program ends.
+        while signal != 0
+            && unsafe { WaitForSingleObject(signal as HANDLE, INFINITE) } == WAIT_OBJECT_0
+        {
+            then();
+        }
+    });
+}
+
+/// Asks the copy that is already running to show itself.
+pub fn call_first_instance() {
+    call(STARTED_AGAIN);
+}
+
+fn call(name: &str) {
+    let signal = signal(name);
+    if !signal.is_null() {
+        // SAFETY: the handle was checked, and is closed once.
+        unsafe {
+            SetEvent(signal);
+            CloseHandle(signal);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -393,6 +436,19 @@ mod tests {
     #[ignore = "makes the programs on this PC give back memory"]
     fn live_boost_frees_memory() {
         println!("freed {} MB", boost_memory() / 1_000_000);
+    }
+
+    #[test]
+    fn a_second_start_reaches_the_first() {
+        let name = format!("Local\\SaliTest{}", std::process::id());
+        let (tx, rx) = std::sync::mpsc::channel();
+        wait_for(&name, move || {
+            let _ = tx.send(());
+        });
+        for _ in 0..2 {
+            call(&name);
+            rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
     }
 
     #[test]

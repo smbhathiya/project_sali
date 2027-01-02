@@ -14,8 +14,10 @@ Sali is a small desktop companion for Windows.
 
 ## New in this version
 
-- **Meet Molly,** a second girl, with a white flower in her hair. She looks around, blinks, talks and dances like Sali.
-- **Choose by picture.** Settings, under Companion, shows a picture of Nova, Sali and Molly. Nova is the new name of the pill.
-- **Sali keeps her size** when she sits, falls or is carried.
-- **Make the girls smaller or bigger** in Settings, under Companion.
-- **The girls tell you the news.** Messages, reminders, warnings and updates now come as a speech bubble from Sali or Molly. With Nova they appear below the pill.
+- **Go online or offline.** A switch beside your name, under People. Offline, others see you as offline and can't send you anything, and you can still read your chats.
+- **Fixed:** a power cut while saving can no longer empty your chats or notes.
+- **Fixed:** opening Sali while she is already running now shows her, instead of doing nothing.
+- **Fixed:** you can correct the words of a reminder after its time has passed.
+- **Fixed:** after a failed check for updates, Sali looks again by herself.
+- **Fixed:** the pop-up about a message leaves when you have read that chat.
+- **Fixed:** turning on the microphone without asking anything no longer leaves Claude running.

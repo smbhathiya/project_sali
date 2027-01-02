@@ -495,6 +495,11 @@ impl Chat {
         self.hear(ctx);
         self.go_on(ctx);
         self.wait_for_name(ctx);
+        // You didn't ask anything after all. The Claude that waits needs a lot of memory.
+        let session = self.session.as_deref();
+        if self.ear.is_none() && self.ready.as_ref().is_some_and(|r| !r.fits(session)) {
+            self.ready = None;
+        }
         let Some((_, events)) = &self.running else {
             return;
         };

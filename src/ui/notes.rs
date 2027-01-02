@@ -32,6 +32,8 @@ const REPEATS: [(Repeat, &str); 3] = [
 /// What is being written.
 pub struct Draft {
     editing: Option<u64>,
+    /// Its reminder before you changed anything.
+    before: Option<Reminder>,
     text: String,
     when: When,
     day: i64,
@@ -44,6 +46,7 @@ impl Default for Draft {
     fn default() -> Self {
         Self {
             editing: None,
+            before: None,
             text: String::new(),
             when: When::Never,
             day: 0,
@@ -77,9 +80,23 @@ impl Draft {
         }
     }
 
+    /// The reminder to save. An unchanged one stays as it is, also if you put it off or its time
+    /// has passed. None if the chosen time has passed.
+    fn reminder(&self, now: i64) -> Option<Option<Reminder>> {
+        let Some(at) = self.time(now) else {
+            return Some(None);
+        };
+        let same = |r: &Reminder| self.when == When::Pick && r.at == at && r.repeat == self.repeat;
+        match self.before.filter(same) {
+            Some(before) => Some(Some(before)),
+            None => (at > now).then(|| Some(Reminder::new(at, self.repeat))),
+        }
+    }
+
     fn edit(note: &Note) -> Self {
         let mut draft = Self {
             editing: Some(note.id),
+            before: note.reminder,
             text: note.text.clone(),
             ..Default::default()
         };
@@ -159,16 +176,17 @@ impl Draft {
             {
                 self.repeat = repeat;
             }
-            let passed = time.is_some_and(|at| at <= now);
+            let reminder = self.reminder(now);
             ui.horizontal(|ui| {
                 let (picture, text) = match (self.editing, time) {
                     (Some(_), _) => (icon::CHECK, "Save"),
                     (None, Some(_)) => (icon::BELL, "Add reminder"),
                     (None, None) => (icon::ADD, "Add note"),
                 };
-                let ready = !self.text.trim().is_empty() && !passed;
-                if theme::filled(ui, picture, text, ready).clicked() {
-                    let reminder = time.map(|at| Reminder::new(at, self.repeat));
+                let ready = !self.text.trim().is_empty() && reminder.is_some();
+                if theme::filled(ui, picture, text, ready).clicked()
+                    && let Some(reminder) = reminder
+                {
                     notes.put(self.editing, &self.text, reminder);
                     *self = Self::default();
                 }
@@ -176,7 +194,7 @@ impl Draft {
                     *self = Self::default();
                 }
                 match time {
-                    Some(_) if passed => ui.label(strong("That time has passed.")),
+                    Some(_) if reminder.is_none() => ui.label(strong("That time has passed.")),
                     Some(at) => ui.label(theme::quiet(clock::label(at, now))),
                     None => ui.label(""),
                 }
@@ -303,5 +321,11 @@ mod tests {
         let d = Draft::edit(&note);
         assert_eq!(d.time(now), Some(now + 2 * DAY));
         assert!(d.repeat == Repeat::Weekly && d.editing == Some(3));
+        // Its time has passed, but you only correct the words.
+        let late = now + 3 * DAY;
+        assert_eq!(d.reminder(late), Some(note.reminder));
+        let d = Draft { minute: d.minute + 1, ..d };
+        assert_eq!(d.reminder(late), None);
+        assert_eq!(Draft::default().reminder(late), Some(None));
     }
 }

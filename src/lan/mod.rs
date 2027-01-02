@@ -142,6 +142,9 @@ pub struct State {
     secret: Key,
     pub public: Key,
     pub on: bool,
+    /// You used chat before, so being off means that you are offline for now.
+    #[serde(default)]
+    joined: bool,
     /// Empty until you choose one.
     pub name: String,
     #[serde(default)]
@@ -153,6 +156,11 @@ pub struct State {
 }
 
 impl State {
+    /// Chat was never turned on here, so there is nothing to show yet.
+    pub fn is_new(&self) -> bool {
+        !self.on && !self.joined && self.people.is_empty()
+    }
+
     pub fn person(&self, key: Key) -> Option<&Person> {
         self.people.iter().find(|p| p.key == key)
     }
@@ -251,6 +259,9 @@ struct Wire {
     /// A file this person doesn't want.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     declined: Option<String>,
+    /// This person goes offline now. Older versions ignore it, and notice the silence.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    leaving: bool,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -367,6 +378,7 @@ impl Lan {
                     secret,
                     public,
                     on: false,
+                    joined: false,
                     name: String::new(),
                     look: Look::default(),
                     people: vec![],
@@ -424,6 +436,7 @@ impl Lan {
         self.change(|s| {
             s.name = name;
             s.on = started.is_ok();
+            s.joined |= s.on;
             s.problem = started
                 .err()
                 .map(|e| format!("Chat couldn't start on this network: {e}"));
@@ -455,21 +468,38 @@ impl Lan {
         });
     }
 
+    /// Goes offline: nobody sees you, and nothing is sent or received. Your chats stay.
     pub fn stop(&self) {
-        self.end_session();
-        self.change(|s| {
+        let session = self.end_session();
+        let online = self.change(|s| {
             s.on = false;
             s.give_up_waiting();
+            let mut online = vec![];
             for p in &mut s.people {
-                p.online = None;
+                if let Some(was) = p.online.take()
+                    && !p.blocked
+                {
+                    online.push((p.key, was.at));
+                }
             }
+            online
         });
+        // Tell them, so that they don't see you as online until they notice the silence.
+        let Some(session) = session else { return };
+        for (key, at) in online {
+            let (lan, session) = (self.clone(), session.clone());
+            std::thread::spawn(move || {
+                let mut wire = lan.wire(&session, false);
+                wire.leaving = true;
+                let _ = lan.talk(&session, key, at, &wire);
+            });
+        }
     }
 
-    fn end_session(&self) {
-        if let Some(old) = self.0.session.lock().unwrap().take() {
-            old.stop.store(true, SeqCst);
-        }
+    fn end_session(&self) -> Option<Arc<Session>> {
+        let old = self.0.session.lock().unwrap().take()?;
+        old.stop.store(true, SeqCst);
+        Some(old)
     }
 
     fn begin_session(&self) -> Result<()> {
@@ -588,6 +618,7 @@ impl Lan {
             fetch: None,
             ready: None,
             declined: None,
+            leaving: false,
         }
     }
 
@@ -666,6 +697,10 @@ impl Lan {
             let blocked = state.person(key).is_some_and(|p| p.blocked);
             ensure!(key != state.public && !blocked, "not welcome");
         }
+        if wire.leaving {
+            self.left(key, wire.port);
+            return link.send(&serde_json::to_vec(&self.wire(session, false))?);
+        }
         let hello = wire.look.is_some();
         if wire.message.is_some() || wire.declined.is_some() {
             self.slow_down(session, key)?;
@@ -713,6 +748,16 @@ impl Lan {
             Some(fetch) => self.serve(session, &mut link, key, fetch),
             None => link.send(&serde_json::to_vec(&self.wire(session, hello))?),
         }
+    }
+
+    /// Somebody went offline. They may be back already, and then they use another port.
+    fn left(&self, key: Key, port: u16) {
+        if let Some(p) = self.state().person_mut(key)
+            && p.online.as_ref().is_some_and(|o| o.at.port() == port)
+        {
+            p.online = None;
+        }
+        (self.0.wake)();
     }
 
     fn slow_down(&self, session: &Session, key: Key) -> Result<()> {

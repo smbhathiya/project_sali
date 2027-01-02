@@ -92,9 +92,9 @@ impl Notices {
         }
     }
 
-    /// You are already looking at it.
-    pub fn forget_chats(&mut self) {
-        self.news.retain(|n| !matches!(n.target, Target::Chat(_)));
+    /// Takes back news about chats that you have read in the meantime.
+    pub fn forget_chats(&mut self, is_read: impl Fn(To) -> bool) {
+        self.news.retain(|n| !matches!(n.target, Target::Chat(to) if is_read(to)));
     }
 
     pub fn is_showing(&self) -> bool {
@@ -442,7 +442,7 @@ mod tests {
         n.push(news("two", Target::Chat(To::Everyone)));
         let texts: Vec<_> = n.news.iter().map(|n| n.text.as_str()).collect();
         assert_eq!(texts, ["two", "disk"]);
-        n.forget_chats();
+        n.forget_chats(|_| true);
         assert_eq!(n.news.len(), 1);
     }
 }

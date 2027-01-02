@@ -175,6 +175,9 @@ private networks. Guest Wi-Fi often keeps PCs apart, and then nobody appears.
 - Anyone can choose any name. To be sure who you are talking to, open **Safety** in a chat and
   compare the numbers in person or on a call.
 - Messages to someone offline aren't delivered later by themselves. Press **Send again**.
+- The switch beside your name makes you **Online** or **Offline**. Offline, others see you as
+  offline within seconds, and nothing is sent or received, not even files that were on their way.
+  You can still read your chats. Your choice stays after a restart.
 - Claude has no access to these chats.
 
 ## Voice messages, pictures and copied text
