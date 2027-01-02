@@ -7,12 +7,14 @@ use super::theme::{self, card, icon, muted, strong};
 use crate::lan::{
     self, Chat, Config, Key, LONGEST_TEXT, Lan, MOST_FILES, Message, Person, State, To,
 };
+use crate::memo::{self, Player, Recording};
 use crate::shell;
 use eframe::egui::{
     self, Align, Button, Context, Frame, Label, Layout, Margin, RichText, ScrollArea, Sense,
     Stroke, TextEdit, Ui, pos2, vec2,
 };
 use std::path::PathBuf;
+use std::sync::mpsc::TryRecvError;
 use std::sync::{Arc, Mutex};
 
 pub struct People {
@@ -31,6 +33,10 @@ pub struct People {
     /// You pressed Clear, and haven't confirmed it yet.
     clearing: bool,
     problem: Option<String>,
+    player: Player,
+    recording: Option<Recording>,
+    /// Is there a microphone to record with?
+    pub microphone: bool,
 }
 
 /// What was pressed while the chats were being drawn.
@@ -72,7 +78,82 @@ impl People {
             safety: false,
             clearing: false,
             problem: None,
+            player: Player::default(),
+            recording: None,
+            microphone: false,
         }
+    }
+
+    /// Stops the microphone without sending anything.
+    pub fn stop_recording(&mut self) {
+        self.recording = None;
+    }
+
+    /// Shows a voice message that is being recorded, and sends it.
+    fn record(&mut self, ui: &mut Ui, lan: &Lan, to: To) {
+        let Some(recording) = &self.recording else {
+            return;
+        };
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(200));
+        match recording.file.try_recv() {
+            Ok(result) => {
+                let sent = result.and_then(|f| lan.send_files(to, &[f]).map_err(|e| e.to_string()));
+                self.problem = sent.err();
+                self.recording = None;
+                return;
+            }
+            Err(TryRecvError::Disconnected) => self.recording = None,
+            Err(TryRecvError::Empty) => {}
+        }
+        let Some(recording) = &self.recording else {
+            return;
+        };
+        let c = theme::colors(ui);
+        let time = memo::length(recording.seconds());
+        let mut cancel = false;
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if theme::filled(ui, icon::SEND, "Send", true).clicked() {
+                recording.finish();
+            }
+            cancel = theme::icon_button(ui, icon::DELETE, "Don't send it").clicked();
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.label(theme::symbol(icon::MIC, 15.0).color(c.danger));
+                ui.label(strong(format!("Recording {time}")));
+            });
+        });
+        if cancel {
+            self.recording = None;
+        }
+    }
+
+    /// The text you copied goes into the box, so that you see it before you send it.
+    fn paste_copied(&mut self) {
+        self.problem = match crate::clipboard::text() {
+            None => Some("There is no text to send. Passwords that are marked as private aren't used.".into()),
+            Some(text) if text.chars().count() > LONGEST_TEXT => {
+                Some("The copied text is too long for a message. Send it as a file.".into())
+            }
+            Some(text) => {
+                self.input = text;
+                None
+            }
+        };
+    }
+
+    /// Adds a picture of the screen to the files you are about to send.
+    fn take_picture(&self, ctx: &Context) {
+        let (picked, ctx) = (self.picked.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let file = crate::control::screenshot().and_then(|picture| {
+                let file = memo::outgoing("Screenshot", "png")?;
+                picture.save(&file)?;
+                Ok(file)
+            });
+            if let Ok(file) = file {
+                picked.lock().unwrap().push(file);
+            }
+            ctx.request_repaint();
+        });
     }
 
     /// Nobody has introduced themselves on this PC yet.
@@ -101,7 +182,7 @@ impl People {
                 ));
             });
             ui.add_space(6.0);
-            if theme::filled(ui, icon::NEXT, "Start", self.profile.ready()).clicked() {
+            if theme::filled(ui, None, "Start", self.profile.ready()).clicked() {
                 lan.set_profile(&self.profile.name, self.profile.look.clone());
                 if self.profile.share {
                     lan.start(&self.profile.name);
@@ -136,6 +217,7 @@ impl People {
         self.problem = None;
         self.input.clear();
         self.files.clear();
+        self.recording = None;
     }
 
     /// The newest message nobody has read: its chat, who wrote it, and the text.
@@ -192,7 +274,7 @@ impl People {
             None => {}
             Some(Pressed::Open(to)) => self.go_to(to),
             Some(Pressed::Back) if self.safety => self.safety = false,
-            Some(Pressed::Back) => self.open = None,
+            Some(Pressed::Back) => (self.open, self.recording) = (None, None),
             Some(Pressed::Safety) => (self.safety, self.clearing) = (true, false),
             Some(Pressed::Clear) => self.clearing = true,
             Some(Pressed::Checked(key, on)) => lan.set_checked(key, on),
@@ -212,6 +294,12 @@ impl People {
                 Act::Stop(from, id) => lan.stop_file(&id, from),
                 Act::StopSharing(id) => lan.stop_sharing(to, &id),
                 Act::Show(path) => shell::show_in_folder(&path),
+                Act::Quiet => self.player.stop(),
+                Act::Play(path) => {
+                    let ctx = ui.ctx().clone();
+                    let played = self.player.play(&path, move || ctx.request_repaint());
+                    self.problem = played.err().map(|e| e.to_string());
+                }
             },
         }
         let over = ui.input(|i| !i.raw.hovered_files.is_empty());
@@ -411,7 +499,7 @@ impl People {
                         ));
                     }
                     if let Some(chat) = chat {
-                        messages(ui, lan, s, chat, to, pressed);
+                        messages(ui, (lan, &self.player), s, chat, to, pressed);
                     }
                 });
             });
@@ -434,12 +522,32 @@ impl People {
             .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
                 self.chosen(ui);
+                if self.recording.is_some() {
+                    return self.record(ui, lan, to);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let text = !self.input.trim().is_empty();
                     let ready = text || !self.files.is_empty();
                     let clicked = theme::filled(ui, icon::SEND, "Send", ready).clicked();
-                    if theme::icon_button(ui, icon::ATTACH, "Add files").clicked() {
-                        *pressed = Some(Pressed::Pick);
+                    let add = theme::icon_button(ui, icon::ATTACH, "Add something");
+                    egui::Popup::menu(&add).show(|ui| {
+                        ui.set_min_width(190.0);
+                        if item(ui, icon::PAGE, "Files") {
+                            *pressed = Some(Pressed::Pick);
+                        }
+                        if item(ui, icon::CAMERA, "Picture of my screen") {
+                            self.take_picture(ui.ctx());
+                        }
+                        if item(ui, icon::PASTE, "Text I copied") {
+                            self.paste_copied();
+                        }
+                    });
+                    if self.microphone
+                        && theme::icon_button(ui, icon::MIC, "Record a voice message").clicked()
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.player.stop();
+                        self.recording = Some(Recording::start(move || ctx.request_repaint()));
                     }
                     let hint = match to {
                         To::Everyone => "Message everyone online",
@@ -477,6 +585,15 @@ impl People {
             ui.label(strong(problem));
         }
     }
+}
+
+/// One line of a small menu.
+fn item(ui: &mut Ui, picture: char, text: &str) -> bool {
+    let c = theme::colors(ui);
+    let words = RichText::new(text).color(c.ink);
+    let button = Button::new((theme::symbol(picture, 14.0).color(c.accent), words));
+    let size = vec2(ui.available_width(), 30.0);
+    ui.add(button.frame_when_inactive(false).min_size(size)).clicked()
 }
 
 fn list(ui: &mut Ui, s: &State, pressed: &mut Option<Pressed>) {
@@ -707,7 +824,14 @@ fn safety(ui: &mut Ui, s: &State, key: Key, pressed: &mut Option<Pressed>) {
     });
 }
 
-fn messages(ui: &mut Ui, lan: &Lan, s: &State, chat: &Chat, to: To, pressed: &mut Option<Pressed>) {
+fn messages(
+    ui: &mut Ui,
+    (lan, sound): (&Lan, &Player),
+    s: &State,
+    chat: &Chat,
+    to: To,
+    pressed: &mut Option<Pressed>,
+) {
     if chat.messages.is_empty() {
         ui.label(theme::quiet(match to {
             To::Everyone => "Write something to everybody who is online. Each person gets their own encrypted copy, and answers here go to everyone too.",
@@ -744,7 +868,7 @@ fn messages(ui: &mut Ui, lan: &Lan, s: &State, chat: &Chat, to: To, pressed: &mu
         let mut draw = |ui: &mut Ui| match &m.file {
             None => message_bubble(ui, m.from.is_none(), last, &m.text, Some(&foot)),
             Some(file) => {
-                if let Some(act) = files::show(ui, lan, m, file, to, &m.name) {
+                if let Some(act) = files::show(ui, lan, m, file, to, &m.name, sound) {
                     act_on = Some(act);
                 }
                 let side = if m.from.is_none() {

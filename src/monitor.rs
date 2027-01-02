@@ -1,5 +1,6 @@
 //! Live device readings, sampled on a background thread.
 
+use crate::sensors::{Reading, Sensors};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -39,6 +40,8 @@ pub struct Snapshot {
     pub apps: Vec<AppUse>,
     /// How full the battery is in percent, and whether it is charging.
     pub battery: Option<(u8, bool)>,
+    /// The graphics card and the temperature, where the PC reports them.
+    pub sensors: Reading,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -129,6 +132,7 @@ fn sample_forever(shared: &Mutex<Snapshot>) -> Result<(), sysinfo::Error> {
     let mut networks = Networks::new_with_refreshed_list()?;
     let mut disks = Disks::new_with_refreshed_list()?;
     let mut history = Vec::new();
+    let sensors = Sensors::open();
     // CPU use is the difference between two readings, so the first one is only a baseline.
     system.refresh_cpu_usage();
     system.refresh_processes(ProcessesToUpdate::All, true);
@@ -154,6 +158,7 @@ fn sample_forever(shared: &Mutex<Snapshot>) -> Result<(), sysinfo::Error> {
         let snapshot = Snapshot {
             ready: true,
             battery: crate::windows::battery(),
+            sensors: sensors.as_ref().map(Sensors::read).unwrap_or_default(),
             cpu,
             cpu_history: history.clone(),
             memory_used: system.used_memory(),

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
+use windows_sys::core::BOOL;
 use windows_sys::Win32::Foundation::{
     CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
@@ -30,7 +31,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumThreadWindows, EnumWindows, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GetCursorPos, GetForegroundWindow,
     GetSystemMetrics, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
     GetWindowThreadProcessId, IsWindow, IsWindowVisible, MB_ICONASTERISK, PostMessageW,
-    SM_SWAPBUTTON, STYLESTRUCT, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SM_SWAPBUTTON, STYLESTRUCT, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WM_CLOSE, WM_NCACTIVATE, WM_NCPAINT,
     WM_STYLECHANGING, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_EX_CLIENTEDGE, WS_EX_DLGMODALFRAME,
     WS_EX_STATICEDGE, WS_EX_WINDOWEDGE, WS_THICKFRAME, WindowFromPoint,
@@ -235,6 +236,24 @@ pub fn is_ours(x: i32, y: i32) -> bool {
         GetWindowThreadProcessId(WindowFromPoint(POINT { x, y }), &mut process);
         process == GetCurrentProcessId()
     }
+}
+
+/// Leaves Sali's own windows out of pictures of the screen, or puts them back in.
+pub fn hide_from_pictures(hide: bool) {
+    unsafe extern "system" fn each(window: HWND, hide: LPARAM) -> BOOL {
+        let mut process = 0;
+        // SAFETY: Windows gave this window. Only Sali's own are changed.
+        unsafe {
+            GetWindowThreadProcessId(window, &mut process);
+            if process == GetCurrentProcessId() {
+                let how = if hide != 0 { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+                SetWindowDisplayAffinity(window, how);
+            }
+        }
+        1
+    }
+    // SAFETY: `each` keeps nothing.
+    unsafe { EnumWindows(Some(each), hide as LPARAM) };
 }
 
 /// True while the primary mouse button is physically held down anywhere on the desktop.

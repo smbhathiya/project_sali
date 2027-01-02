@@ -49,6 +49,14 @@ impl Device {
             theme::meter(ui, icon::CHIP, "Processor", &format!("{:.0}% busy", s.cpu), s.cpu);
             ui.add_space(4.0);
             history(ui, &s.cpu_history);
+            if let Some(busy) = s.sensors.graphics {
+                ui.add_space(8.0);
+                theme::meter(ui, icon::GAME, "Graphics", &format!("{busy:.0}% busy"), busy);
+            }
+            if let Some(heat) = s.sensors.heat {
+                ui.add_space(4.0);
+                theme::meter(ui, icon::SUN, "Temperature", &format!("{heat:.0} °C"), heat);
+            }
         });
         ui.add_space(4.0);
 

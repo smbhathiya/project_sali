@@ -162,7 +162,6 @@ pub mod icon {
     pub const SEND: char = '\u{E724}';
     pub const ATTACH: char = '\u{E723}';
     pub const BACK: char = '\u{E72B}';
-    pub const NEXT: char = '\u{E72A}';
     pub const ADD: char = '\u{E710}';
     pub const DELETE: char = '\u{E74D}';
     pub const EDIT: char = '\u{E70F}';
@@ -211,6 +210,12 @@ pub mod icon {
     pub const SPEAKER: char = '\u{E767}';
     pub const COPY: char = '\u{E8C8}';
     pub const POWER: char = '\u{E7E8}';
+    pub const TOOLS: char = '\u{E90F}';
+    pub const PASTE: char = '\u{E77F}';
+    pub const TIMER: char = '\u{E916}';
+    pub const CALENDAR: char = '\u{E787}';
+    pub const SEARCH: char = '\u{E721}';
+    pub const PLAY: char = '\u{E768}';
 }
 
 pub fn icon_font(size: f32) -> FontId {
@@ -540,15 +545,24 @@ pub fn quiet(text: impl Into<String>) -> RichText {
 }
 
 /// The main button of a view.
-pub fn filled(ui: &mut Ui, icon: char, text: &str, enabled: bool) -> Response {
+pub fn filled(
+    ui: &mut Ui,
+    icon: impl Into<Option<char>>,
+    text: &str,
+    enabled: bool,
+) -> Response {
     let c = colors(ui);
     let (fill, fg) = if enabled {
         (c.accent, c.accent_ink)
     } else {
         (c.card_alt, c.muted)
     };
-    let inside = (symbol(icon, 13.0).color(fg), strong(text).color(fg));
-    let button = Button::new(inside)
+    let words = strong(text).color(fg);
+    let button = match icon.into() {
+        Some(icon) => Button::new((symbol(icon, 13.0).color(fg), words)),
+        None => Button::new(words),
+    };
+    let button = button
         .fill(fill)
         .stroke(Stroke::NONE)
         .corner_radius(14);

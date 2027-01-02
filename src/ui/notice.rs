@@ -5,6 +5,7 @@
 use super::glass::Glass;
 use super::theme::{self, icon, strong};
 use super::{TAIL, Tail, below_or_above};
+use super::toolbox::Tool;
 use crate::clock;
 use crate::format::bytes;
 use crate::lan::To;
@@ -31,7 +32,7 @@ pub enum Target {
     Memory,
     Processor,
     Battery,
-    Clean,
+    Tool(Tool),
     Chat(To),
 }
 
@@ -263,7 +264,7 @@ fn news(ui: &mut Ui, news: &News) -> (Option<Pressed>, bool) {
                     Target::Monitor | Target::Memory => icon::MEMORY,
                     Target::Processor => icon::CHIP,
                     Target::Battery => icon::BOLT,
-                    Target::Clean => icon::DISK,
+                    Target::Tool(tool) => tool.picture(),
                     Target::Chat(To::Everyone) => icon::GROUP,
                     Target::Chat(_) => icon::CHAT,
                 };
@@ -275,12 +276,13 @@ fn news(ui: &mut Ui, news: &News) -> (Option<Pressed>, bool) {
     });
     body(ui, &news.text);
     let (picture, name) = match news.target {
-        Target::Chat(_) => (icon::CHAT, "Reply"),
-        Target::Memory => (icon::BOLT, "Boost now"),
-        Target::Clean => (icon::BROOM, "Clean now"),
-        Target::Processor => (icon::APP, "See apps"),
-        Target::Battery => (icon::CHECK, "OK"),
-        Target::Monitor => (icon::NEXT, "Open"),
+        Target::Chat(_) => (Some(icon::CHAT), "Reply"),
+        Target::Memory => (Some(icon::BOLT), "Boost now"),
+        Target::Tool(Tool::Clean) => (Some(icon::BROOM), "Clean now"),
+        Target::Tool(_) => (None, "Open"),
+        Target::Processor => (Some(icon::APP), "See apps"),
+        Target::Battery => (Some(icon::CHECK), "OK"),
+        Target::Monitor => (None, "Open"),
     };
     let mut pressed = None;
     ui.horizontal(|ui| {
@@ -371,7 +373,7 @@ impl Watch {
                 found.push(News {
                     title: format!("Disk {} is almost full", disk.name),
                     text: format!("{} left. I can look for files to clean.", bytes(free)),
-                    target: Target::Clean,
+                    target: Target::Tool(Tool::Clean),
                 });
             }
         }
@@ -426,7 +428,7 @@ mod tests {
         );
         assert!(w.check(&power(14, false), 2402.0).is_empty());
 
-        assert_eq!(w.check(&pc(50, 96), 400.0)[0].target, Target::Clean);
+        assert_eq!(w.check(&pc(50, 96), 400.0)[0].target, Target::Tool(Tool::Clean));
         assert!(w.check(&pc(50, 94), 401.0).is_empty());
         assert!(w.check(&pc(50, 96), 402.0).is_empty(), "still nearly full");
         w.check(&pc(50, 80), 403.0);
@@ -442,7 +444,7 @@ mod tests {
             target,
         };
         n.push(news("one", Target::Chat(To::Everyone)));
-        n.push(news("disk", Target::Clean));
+        n.push(news("disk", Target::Tool(Tool::Clean)));
         n.push(news("two", Target::Chat(To::Everyone)));
         let texts: Vec<_> = n.news.iter().map(|n| n.text.as_str()).collect();
         assert_eq!(texts, ["two", "disk"]);

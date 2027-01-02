@@ -28,6 +28,31 @@ pub fn day_of(when: &str) -> Option<i64> {
     Some(day_number(parts.next()??, parts.next()??, parts.next()??))
 }
 
+/// From 23:00 to 6:00.
+pub fn is_late(now: i64) -> bool {
+    !(6 * HOUR..23 * HOUR).contains(&now.rem_euclid(DAY))
+}
+
+/// The moment in a text such as "2027-01-31 09:05".
+pub fn moment(when: &str) -> Option<i64> {
+    let (_, time) = when.trim().split_once([' ', 'T'])?;
+    let mut parts = time.split(':').map(|p| p.parse::<i64>().ok());
+    let (hour, minute) = (parts.next()??, parts.next()??);
+    let day = day_of(when.trim())?;
+    let real = day_number_is_real(when.trim());
+    (real && (0..24).contains(&hour) && (0..60).contains(&minute))
+        .then_some(day * DAY + hour * HOUR + minute)
+}
+
+/// False for a day such as 31 February.
+fn day_number_is_real(when: &str) -> bool {
+    let Some(day) = day_of(when) else {
+        return false;
+    };
+    let (y, m, d) = date(day);
+    when.get(..10) == Some(&format!("{y:04}-{m:02}-{d:02}"))
+}
+
 /// The local date and time, such as "2027-01-31 09:05".
 pub fn local_time() -> String {
     let t = local();
@@ -97,6 +122,17 @@ mod tests {
         assert_eq!(day_number(1970, 1, 1), 0);
         assert_eq!(day_of("1970-01-03 09:05"), Some(2));
         assert_eq!(day_of("soon"), None);
+        assert_eq!(moment("1970-01-02 09:05"), Some(DAY + 9 * HOUR + 5));
+        assert!(is_late(23 * HOUR) && is_late(DAY + 5 * HOUR) && !is_late(6 * HOUR));
+        assert_eq!(moment("1970-01-02T09:05:00"), Some(DAY + 9 * HOUR + 5));
+        for wrong in [
+            "2027-02-31 09:00",
+            "2027-01-01 24:00",
+            "2027-01-01",
+            "soon 09:00",
+        ] {
+            assert_eq!(moment(wrong), None, "{wrong}");
+        }
         assert_eq!(day_number(2000, 3, 1), 11_017);
         for day in -200_000..200_000 {
             let (y, m, d) = date(day);

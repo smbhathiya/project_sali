@@ -74,6 +74,12 @@ pub struct Alerts {
     pub keep_listening: bool,
     #[serde(default)]
     pub speech: Speech,
+    /// Listen for "Hey Sali" all the time.
+    #[serde(default)]
+    pub wake_word: bool,
+    /// Remember copied text while Sali runs.
+    #[serde(default)]
+    pub clipboard: bool,
 }
 
 fn yes() -> bool {
@@ -109,6 +115,8 @@ impl Notes {
                     aloud: false,
                     keep_listening: true,
                     speech: Speech::default(),
+                    wake_word: false,
+                    clipboard: false,
                 },
             },
         };

@@ -1,20 +1,29 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod bridge;
+mod care;
 mod claude;
+mod clipboard;
 mod cleaner;
 mod clock;
+mod control;
+mod focus;
 mod format;
 mod lan;
 mod microphone;
+mod memo;
 mod monitor;
 mod notes;
+mod registry;
+mod sensors;
 mod shell;
+mod speed;
 mod tools;
 mod ui;
 mod update;
 mod vault;
 mod voice;
+mod week;
 mod whisper;
 mod windows;
 

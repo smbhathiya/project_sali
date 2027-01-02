@@ -195,6 +195,8 @@ pub struct Liquid {
     passthrough: bool,
     /// Show the microphone. The PC has one.
     pub microphone: bool,
+    /// The microphone is on for "Hey Sali", and a dot says so.
+    pub waits: bool,
 
     /// Interactive drag: stretches with liquid tension first, then detaches smoothly if pulled far.
     dragging: bool,
@@ -223,6 +225,7 @@ impl Default for Liquid {
             ripple_at: None,
             passthrough: false,
             microphone: false,
+            waits: false,
             dragging: false,
             os_drag: false,
             detached: false,
@@ -531,6 +534,11 @@ impl Liquid {
         let pointed = hovered && self.hit(center, response.hover_pos()) == Hit::Microphone;
         if self.microphone {
             self.paint_microphone(ui, mood.listening, pointed, now);
+            if self.waits && !mood.listening {
+                let at = self.microphone(ui.max_rect().center()) + vec2(7.5, -7.5);
+                let (dot, edge) = (Color32::from_rgb(0xE5, 0x48, 0x4D), Color32::WHITE);
+                ui.painter().circle(at, 3.5, dot, Stroke::new(1.0, edge));
+            }
         }
 
         let hit = self.hit(center, response.interact_pointer_pos());

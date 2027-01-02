@@ -13,6 +13,8 @@ struct Work {
     busy: Option<&'static str>,
     sizes: Option<BTreeMap<&'static str, Tally>>,
     result: Option<String>,
+    /// Bytes that were freed and not counted yet.
+    freed: u64,
 }
 
 #[derive(Default)]
@@ -36,6 +38,11 @@ fn picture(id: &str) -> char {
 }
 
 impl Clean {
+    /// What was freed since the last time anybody asked.
+    pub fn take_freed(&self) -> u64 {
+        std::mem::take(&mut self.work.lock().unwrap().freed)
+    }
+
     fn start(&self, ctx: &Context, tools: &Tools, chosen: Vec<&'static str>) {
         let mut work = self.work.lock().unwrap();
         work.busy = Some(if chosen.is_empty() {
@@ -60,6 +67,7 @@ impl Clean {
                     if total.skipped > 0 {
                         text += &format!(" {} files in use were kept.", total.skipped);
                     }
+                    shared.lock().unwrap().freed += total.bytes;
                     result = Some(text);
                 }
                 scan(&cleaner)

@@ -48,6 +48,8 @@ impl Action {
 pub struct Mood {
     /// Nobody needs her right now: she sits comfortably where she was placed.
     pub resting: bool,
+    /// It is late at night. She dozes while nobody needs her.
+    pub sleepy: bool,
     pub thinking: bool,
     pub asking: bool,
     pub talking: bool,
@@ -340,6 +342,16 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         r.art = Art::Sit;
         r.breath = (time * 1.25).sin() * 0.85;
         r.smile = r.smile.max(0.26 * calm);
+        if mood.sleepy {
+            // Her head sinks slowly, and now and then she looks up for a moment.
+            let awake = ((time * 0.21).sin() * 8.0 - 6.6).clamp(0.0, 1.0);
+            let nod = (time * 0.55).sin() * 0.5 + 0.5;
+            r.blink = r.blink.max(0.94 * (1.0 - awake));
+            r.head_look = [0.10, 0.25 + 0.35 * nod * (1.0 - awake)];
+            r.tilt = 0.05 + 0.05 * nod;
+            r.breath = (time * 0.8).sin() * 1.1;
+            r.smile = 0.18;
+        }
     }
 
     let Some((action, t)) = action else { return r };
@@ -478,6 +490,17 @@ mod tests {
                 "{name} does not land"
             );
         }
+    }
+
+    #[test]
+    fn dozes_at_night_only_when_resting() {
+        let closed = |resting| {
+            let mood = Mood { resting, sleepy: true, ..Default::default() };
+            let all = (0..600).map(|i| pose(i as f32 * 0.1, [0.0, 0.0], mood, None));
+            all.filter(|r| r.blink > 0.9).count()
+        };
+        assert!(closed(true) > 400 && closed(true) < 600);
+        assert!(closed(false) < 100);
     }
 
     #[test]

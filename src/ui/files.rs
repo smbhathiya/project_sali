@@ -4,6 +4,7 @@ use super::theme::{self, icon, muted, strong};
 use crate::format::bytes;
 use crate::lan::{Key, Lan, Message, Progress, Progressing, Shared, To};
 use eframe::egui::{Align, Color32, Frame, Label, Layout, Margin, Sense, Stroke, Ui, vec2};
+use crate::memo::{self, Player};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering::SeqCst;
 
@@ -13,6 +14,8 @@ pub enum Act {
     Stop(Key, String),
     StopSharing(String),
     Show(PathBuf),
+    Play(PathBuf),
+    Quiet,
 }
 
 fn ending(name: &str) -> String {
@@ -87,7 +90,38 @@ fn sent(f: &Shared, to: To) -> (char, String) {
     }
 }
 
-pub fn show(ui: &mut Ui, lan: &Lan, m: &Message, f: &Shared, to: To, name: &str) -> Option<Act> {
+/// Play or stop, for a voice message that is on this PC.
+fn player(ui: &mut Ui, f: &Shared, player: &Player, act: &mut Option<Act>) {
+    let ready = m_is_here(f) && memo::is_voice(&f.name);
+    let Some(path) = f.path.as_ref().filter(|p| ready && p.exists()) else {
+        return;
+    };
+    if player.is_playing(path) {
+        if theme::filled(ui, icon::STOP, "Stop", true).clicked() {
+            *act = Some(Act::Quiet);
+        }
+    } else {
+        let text = format!("Play {}", memo::length(memo::seconds(f.size)));
+        if theme::filled(ui, icon::PLAY, &text, true).clicked() {
+            *act = Some(Act::Play(path.clone()));
+        }
+    }
+}
+
+/// Your own file, or one that came completely.
+fn m_is_here(f: &Shared) -> bool {
+    matches!(f.state, Progressing::Saved | Progressing::Offered)
+}
+
+pub fn show(
+    ui: &mut Ui,
+    lan: &Lan,
+    m: &Message,
+    f: &Shared,
+    to: To,
+    name: &str,
+    sound: &Player,
+) -> Option<Act> {
     let c = theme::colors(ui);
     let mut act = None;
     let id = || m.id.clone();
@@ -111,6 +145,7 @@ pub fn show(ui: &mut Ui, lan: &Lan, m: &Message, f: &Shared, to: To, name: &str)
                 ui.label(muted(bytes(f.size)));
             });
         });
+        player(ui, f, sound, &mut act);
         let Some(from) = m.from else {
             let running: Vec<_> =
                 f.to.iter()

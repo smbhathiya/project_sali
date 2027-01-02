@@ -4,15 +4,16 @@ use super::theme::{self, icon, muted, strong};
 use crate::bridge::Bridge;
 use crate::claude::{self, Connection, Event, Running};
 use crate::tools::Approvals;
-use crate::whisper::Speech;
+use crate::whisper::{self, Speech, Waiting};
 use crate::voice::{self, Heard, Listening, Speaker};
 use eframe::egui::{
     Align, Align2, Atom, Button, Context, CornerRadius, Frame, Key, Label, Layout, Margin, OpenUrl,
-    RichText, Role, ScrollArea, Sense, Spinner, Stroke, TextEdit, TextStyle, Ui, WidgetInfo, vec2,
+    Rect, RichText, Role, ScrollArea, Sense, Spinner, Stroke, TextEdit, TextStyle, Ui, UiBuilder,
+    WidgetInfo, vec2,
 };
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
-use std::sync::mpsc::{Receiver, channel};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -55,6 +56,11 @@ pub struct Chat {
     pub ears_ready: bool,
     /// You wanted to speak before they were there.
     pub needs_ears: bool,
+    /// Listen for "Hey Sali", from the settings. Only while you can see the pill.
+    pub wake_word: bool,
+    waiting: Option<Waiting>,
+    /// When that failed, so it isn't tried all the time.
+    deaf: Option<Instant>,
     /// Listen again when this answer is over, and since when it is.
     again: bool,
     quiet: Option<Instant>,
@@ -116,6 +122,9 @@ impl Chat {
             speech: Speech::default(),
             ears_ready: true,
             needs_ears: false,
+            wake_word: false,
+            waiting: None,
+            deaf: None,
             again: false,
             quiet: None,
             answer_aloud: false,
@@ -249,6 +258,45 @@ impl Chat {
         } else {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+    }
+
+    /// Waits for "Hey Sali" while nothing else needs the microphone or the speakers.
+    fn wait_for_name(&mut self, ctx: &Context) {
+        let busy = self.ear.is_some() || self.talk.is_some() || self.thinking() || self.speaker.busy();
+        let tired = self.deaf.is_some_and(|t| t.elapsed() < Duration::from_secs(30));
+        if !self.wake_word || busy || tired || !self.can_listen() {
+            self.waiting = None;
+            return;
+        }
+        let Some(waiting) = &self.waiting else {
+            if whisper::can_wait() {
+                let ctx = ctx.clone();
+                let wake = move || ctx.request_repaint();
+                self.waiting = Some(Waiting::start(self.speech, wake));
+            } else {
+                self.deaf = Some(Instant::now());
+            }
+            return;
+        };
+        match waiting.called.try_recv() {
+            Ok(Ok(rest)) => {
+                self.waiting = None;
+                if self.press_microphone(ctx) && let Some(ear) = &mut self.ear {
+                    // She may already know the question.
+                    self.spoken = !rest.is_empty();
+                    self.input.clone_from(&rest);
+                    ear.text = rest;
+                }
+            }
+            Ok(Err(_)) => (self.waiting, self.deaf) = (None, Some(Instant::now())),
+            Err(TryRecvError::Disconnected) => self.waiting = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    /// Is the microphone on for her name?
+    pub fn waits_for_name(&self) -> bool {
+        self.waiting.is_some()
     }
 
     fn send_talk(&mut self, ctx: &Context) {
@@ -385,6 +433,7 @@ impl Chat {
     pub fn poll(&mut self, ctx: &Context, now: f64) {
         self.hear(ctx);
         self.go_on(ctx);
+        self.wait_for_name(ctx);
         let Some((_, events)) = &self.running else {
             return;
         };
@@ -746,6 +795,14 @@ fn describe(tool: &str) -> &'static str {
         "clean_caches" => "Requested cache cleanup",
         "close_app" => "Requested to close an app",
         "perform" => "Performed an animation",
+        "add_note" => "Saved a note",
+        "list_notes" => "Looked at your notes",
+        "set_sound" => "Changed the sound",
+        "set_brightness" => "Changed the brightness",
+        "open_app" => "Opened an app",
+        "power" => "Requested lock, sleep or power off",
+        "start_focus" => "Started the focus timer",
+        "look_at_screen" => "Asked to see your screen",
         _ => "Used a helper tool",
     }
 }
@@ -785,7 +842,7 @@ pub(super) fn message_bubble(ui: &mut Ui, mine: bool, last: bool, text: &str, fo
         let extra = if icon.is_some() { 17.0 } else { 0.0 };
         let needed = below.as_ref().map_or(0.0, |b| b.size().x + extra);
         let width = words.size().x.max(needed).ceil() + 1.0;
-        Frame::new()
+        let bubble = Frame::new()
             .fill(fill)
             .stroke(if mine {
                 Stroke::NONE
@@ -830,6 +887,18 @@ pub(super) fn message_bubble(ui: &mut Ui, mine: bool, last: bool, text: &str, fo
                     response.on_hover_text(&foot.about);
                 }
             });
+        // Text from somebody else can go straight to your clipboard.
+        let bubble = bubble.response.rect;
+        let near = bubble.with_max_x(bubble.right() + 34.0);
+        if !mine && foot.is_some() && ui.rect_contains_pointer(near) {
+            let size = vec2(24.0, 24.0);
+            let at = bubble.right_center() + vec2(18.0, 0.0);
+            let place = UiBuilder::new().max_rect(Rect::from_center_size(at, size));
+            let copy = |ui: &mut Ui| theme::tiny_button(ui, icon::COPY, "Copy").clicked();
+            if ui.new_child(place).scope(copy).inner {
+                ui.ctx().copy_text(text.into());
+            }
+        }
     });
     ui.add_space(if last { 6.0 } else { 3.0 });
 }
@@ -897,6 +966,7 @@ mod tests {
         let tools = crate::tools::Tools {
             monitor: crate::monitor::Monitor::start(),
             approvals: approvals.clone(),
+            jobs: Default::default(),
             act: Default::default(),
             wake: Arc::new(|| {}),
         };

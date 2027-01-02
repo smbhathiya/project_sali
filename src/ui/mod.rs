@@ -5,6 +5,7 @@ mod acting;
 mod avatar;
 mod chat;
 mod clean;
+mod toolbox;
 mod boost;
 mod device;
 mod ears;
@@ -23,8 +24,10 @@ mod theme;
 pub use acting::Action;
 
 use crate::monitor::{Load, Monitor};
-use crate::tools::{Approvals, Tools};
+use crate::tools::{Approvals, Job, Tools};
 use crate::notes::Notes;
+use crate::speed::{Connection, Drops};
+use crate::week::Week;
 use crate::{bridge, clock, windows};
 use eframe::egui::{
     self, Align, CentralPanel, Context, Frame, Key, Layout, Margin, PointerButton, Pos2,
@@ -36,6 +39,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use theme::{icon as icons, strong};
+use toolbox::Tool;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -59,10 +63,10 @@ const AVATARS: [(AvatarMode, &str); 2] = [
     (AvatarMode::Girl, "Girl"),
 ];
 
-fn notes_file() -> anyhow::Result<PathBuf> {
+fn saved_file(name: &str) -> anyhow::Result<PathBuf> {
     let folder = std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| anyhow::anyhow!("Windows didn't say where to save notes"))?;
-    Ok(PathBuf::from(folder).join("Sali").join("notes.dat"))
+    Ok(PathBuf::from(folder).join("Sali").join(name))
 }
 
 fn avatar_file() -> Option<PathBuf> {
@@ -94,7 +98,7 @@ fn initial_avatar_mode() -> AvatarMode {
 #[derive(Clone, Copy, PartialEq)]
 enum Tab {
     Monitor,
-    Clean,
+    Tools,
     Claude,
     People,
     Notes,
@@ -148,7 +152,9 @@ pub struct App {
     ears: ears::Ears,
     /// The name of the microphone, for the settings.
     microphone: Option<String>,
-    clean: clean::Clean,
+    toolbox: toolbox::Toolbox,
+    connection: Connection,
+    drops: Drops,
     chat: chat::Chat,
     people: people::People,
     /// The reason when the saved notes can't be opened. They are left as they are.
@@ -220,7 +226,7 @@ fn tray(ctx: &Context) -> anyhow::Result<(TrayIcon, Receiver<Command>)> {
         ("panel", "Open or close panel"),
         ("", ""),
         ("monitor", "Monitor"),
-        ("clean", "Clean"),
+        ("tools", "Tools"),
         ("claude", "Claude"),
         ("people", "People"),
         ("notes", "Notes"),
@@ -242,7 +248,7 @@ fn tray(ctx: &Context) -> anyhow::Result<(TrayIcon, Receiver<Command>)> {
             "girl" => Command::ShowHideAvatar,
             "panel" => Command::Panel,
             "monitor" => Command::Open(Tab::Monitor),
-            "clean" => Command::Open(Tab::Clean),
+            "tools" => Command::Open(Tab::Tools),
             "claude" => Command::Open(Tab::Claude),
             "people" => Command::Open(Tab::People),
             "notes" => Command::Open(Tab::Notes),
@@ -291,6 +297,7 @@ impl App {
             monitor: Monitor::start(),
             approvals: Approvals::default(),
             act: Arc::new(Mutex::new(Some(Action::Greet))),
+            jobs: Default::default(),
             wake: Arc::new(move || wake.request_repaint()),
         };
         let bridge = bridge::start(tools.clone())?;
@@ -308,10 +315,14 @@ impl App {
             boost: Default::default(),
             ears: Default::default(),
             microphone: None,
-            clean: Default::default(),
+            toolbox: toolbox::Toolbox::new(
+                saved_file("week.dat").map(Week::open).unwrap_or_default(),
+            ),
+            connection: Connection::watch(),
+            drops: Default::default(),
             chat,
             people,
-            notes: notes_file()
+            notes: saved_file("notes.dat")
                 .and_then(Notes::open)
                 .map_err(|e| format!("{e:#}")),
             draft: Default::default(),
@@ -336,6 +347,42 @@ impl App {
         })
     }
 
+    /// Does what Claude asked for with your notes.
+    fn do_jobs(&mut self, time: f64) {
+        let jobs = std::mem::take(&mut *self.tools.jobs.lock().unwrap());
+        for (job, reply) in jobs {
+            let now = clock::now();
+            if let Job::Focus(minutes) = job {
+                self.toolbox.focus.start(minutes, time);
+                let _ = reply.send(Ok(format!("The focus timer runs for {minutes} minutes.")));
+                continue;
+            }
+            let result = match (&mut self.notes, job) {
+                (Err(_), _) => Err("The user's notes can't be opened.".into()),
+                (Ok(notes), Job::AddNote(text, reminder)) => {
+                    notes.put(None, &text, reminder);
+                    match (&notes.problem, reminder) {
+                        (Some(problem), _) => Err(problem.clone()),
+                        (None, Some(r)) => Ok(format!("Saved. Sali reminds {}.", clock::label(r.next, now))),
+                        (None, None) => Ok("Saved.".into()),
+                    }
+                }
+                (Ok(notes), Job::ListNotes) => {
+                    let open = notes.sorted().into_iter().filter(|n| !n.done).take(50);
+                    let lines: Vec<_> = open
+                        .map(|n| match n.reminder {
+                            Some(r) => format!("{}: {}", clock::label(r.next, now), n.text),
+                            None => n.text.clone(),
+                        })
+                        .collect();
+                    Ok(if lines.is_empty() { "No notes.".into() } else { lines.join("\n") })
+                }
+                (_, Job::Focus(_)) => continue,
+            };
+            let _ = reply.send(result);
+        }
+    }
+
     fn greet(&mut self, now: f64) {
         if self.shown {
             self.avatar.play(Action::Greet, now);
@@ -353,6 +400,8 @@ impl App {
                 aloud: false,
                 keep_listening: true,
                 speech: Default::default(),
+                wake_word: false,
+                clipboard: false,
             },
         }
     }
@@ -369,12 +418,17 @@ impl App {
         if let Some(news) = self.boost.news() {
             self.notices.push(news);
         }
+        self.look_after(now, alerts.warnings);
         if !windows::can_interrupt() {
             self.notices.hold();
             return;
         }
         let minute = clock::now();
         let due = self.notes.as_ref().map_or(vec![], |n| n.due(minute));
+        if self.toolbox.focus.working() && due.is_empty() {
+            self.notices.hold();
+            return;
+        }
         let area = screen(ctx, win.map_or(Pos2::ZERO, |w| w.center()));
         let liquid = self.shown && self.mode == AvatarMode::Liquid;
         let docked = self.panel && self.panel_at.is_none();
@@ -419,13 +473,52 @@ impl App {
                 }
                 notice::Target::Battery => {}
                 notice::Target::Monitor | notice::Target::Processor => self.open(Tab::Monitor),
-                notice::Target::Clean => self.open(Tab::Clean),
+                notice::Target::Tool(tool) => {
+                    self.toolbox.go_to(Some(tool));
+                    self.open(Tab::Tools);
+                }
                 notice::Target::Chat(to) => {
                     self.people.go_to(to);
                     self.open(Tab::People);
                 }
             },
             _ => {}
+        }
+    }
+
+    /// The focus timer, the connection and the weekly report.
+    fn look_after(&mut self, now: f64, warnings: bool) {
+        let tool = |tool, title: &str, text: &str| notice::News {
+            title: title.into(),
+            text: text.into(),
+            target: notice::Target::Tool(tool),
+        };
+        if let Some((title, text, minutes)) = self.toolbox.focus.check(now) {
+            self.toolbox.week.focused(minutes);
+            self.notices.push(tool(Tool::Focus, &title, &text));
+        }
+        let change = self.drops.check(self.connection.is_on(), now);
+        if change == Some(true) {
+            self.toolbox.week.went_offline();
+        }
+        if let (Some(lost), true) = (change, warnings) {
+            let (title, text) = if lost {
+                ("The internet is gone", "Check the Wi-Fi or the cable. I'll tell you when it is back.")
+            } else {
+                ("The internet is back", "Everything can connect again.")
+            };
+            self.notices.push(tool(Tool::Speed, title, text));
+        }
+        let freed = self.toolbox.clean.take_freed();
+        if freed > 0 {
+            self.toolbox.week.cleaned(freed);
+            self.avatar.play(Action::Dance, now);
+            self.liquid.play(Action::Dance, now);
+        }
+        self.toolbox.week.look(&self.tools.monitor.snapshot(), now);
+        if self.toolbox.week.is_due() {
+            let text = "See how your PC did in the last 7 days.";
+            self.notices.push(tool(Tool::Week, "Your weekly report is ready", text));
         }
     }
 
@@ -562,6 +655,7 @@ impl App {
             }
             Command::Open(tab) => self.open(tab),
             Command::Quit => {
+                self.toolbox.week.save();
                 self.quitting = true;
                 ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
             }
@@ -688,7 +782,7 @@ impl App {
             ui.spacing_mut().item_spacing.x = 3.0;
             let places = [
                 (Tab::Monitor, icons::MONITOR, "Monitor"),
-                (Tab::Clean, icons::BROOM, "Clean"),
+                (Tab::Tools, icons::TOOLS, "Tools"),
                 (Tab::Claude, icons::ROBOT, "Claude"),
                 (Tab::People, icons::PEOPLE, "People"),
                 (Tab::Notes, icons::NOTE, "Notes"),
@@ -701,6 +795,9 @@ impl App {
                     _ => 0,
                 };
                 if theme::place(ui, picture, name, self.tab == tab, count).clicked() {
+                    if tab == Tab::Tools {
+                        self.toolbox.go_to(None);
+                    }
                     self.tab = tab;
                 }
             }
@@ -741,7 +838,13 @@ impl App {
                     ));
                 }
             },
-            Tab::Clean => self.clean.show(ui, &self.tools),
+            Tab::Tools => {
+                let mut alerts = self.alerts();
+                self.toolbox.show(ui, &self.tools, &mut alerts.clipboard);
+                if let Ok(notes) = &mut self.notes {
+                    notes.set_alerts(alerts);
+                }
+            }
             Tab::Monitor => {
                 ScrollArea::vertical()
                     .id_salt("tab")
@@ -784,7 +887,7 @@ impl App {
                 theme::heading(ui, icons::BELL, "Notifications");
                 let mut alerts = notes.alerts();
                 ui.checkbox(&mut alerts.messages, "New messages from people");
-                ui.checkbox(&mut alerts.warnings, "Full memory or disk, low battery, busy processor");
+                ui.checkbox(&mut alerts.warnings, "Full memory or disk, low battery, busy processor, lost internet");
                 ui.checkbox(&mut alerts.sound, "Play a sound");
                 ui.label(theme::muted(
                     "Reminders always show. They wait while the screen is locked or filled by a game or presentation.",
@@ -798,6 +901,14 @@ impl App {
                 ui.checkbox(&mut alerts.aloud, "Read every answer aloud");
                 if self.chat.can_listen() {
                     ui.checkbox(&mut alerts.keep_listening, "Keep listening after an answer");
+                    ui.checkbox(&mut alerts.wake_word, "Come when I say \"Hey Sali\"");
+                    if alerts.wake_word {
+                        ui.label(theme::muted(if crate::whisper::can_wait() {
+                            "The microphone then stays on while you see the pill. Nothing is saved or sent, but it uses some power."
+                        } else {
+                            "For this, choose English or Both below and get the download."
+                        }));
+                    }
                 }
                 ui.label(theme::muted(if self.chat.can_listen() {
                     "Sali always answers aloud when you ask by voice. Press the microphone on the pill or in the Claude tab to speak."
@@ -865,6 +976,7 @@ impl eframe::App for App {
         self.chat.aloud = alerts.aloud;
         self.chat.keep_listening = alerts.keep_listening;
         self.chat.speech = alerts.speech;
+        self.chat.wake_word = alerts.wake_word && self.shown && self.mode == AvatarMode::Liquid && !self.panel;
         self.chat.ears_ready = self.ears.are_ready(alerts.speech);
         if std::mem::take(&mut self.chat.needs_ears) {
             self.ears.asking = true;
@@ -878,6 +990,12 @@ impl eframe::App for App {
             self.chat.stop_listening();
         }
         self.chat.poll(ctx, ctx.input(|i| i.time));
+        self.do_jobs(ctx.input(|i| i.time));
+        self.people.microphone = self.chat.can_listen();
+        self.toolbox.history.set(alerts.clipboard);
+        if !self.panel || self.tab != Tab::People {
+            self.people.stop_recording();
+        }
         match self.update.poll(ctx) {
             update::Happened::Nothing => {}
             update::Happened::Found => {
@@ -917,6 +1035,7 @@ impl eframe::App for App {
             self.liquid.play(action, now);
         }
         self.liquid.microphone = self.chat.can_listen() || self.chat.listening();
+        self.liquid.waits = self.chat.waits_for_name();
         let talking = self.chat.talking(now);
         let mood = acting::Mood {
             resting: !self.beside_her(),
@@ -925,6 +1044,7 @@ impl eframe::App for App {
             talking,
             listening: self.chat.listening(),
             worry: self.worry(),
+            sleepy: clock::is_late(clock::now()),
             ..Default::default()
         };
 

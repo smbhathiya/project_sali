@@ -102,7 +102,14 @@ fn respond(message: &Value, call: impl Fn(&str, &Value) -> anyhow::Result<Value>
                 &params["arguments"],
             )
             .unwrap_or_else(|_| json!({"text": "Sali is not running.", "failed": true}));
-            json!({"content": [{"type": "text", "text": reply["text"]}], "isError": reply["failed"]})
+            let text = reply["text"].as_str().unwrap_or_default();
+            let content = match text.strip_prefix(tools::PICTURE) {
+                Some(data) if params["name"] == tools::LOOK => {
+                    json!({"type": "image", "data": data, "mimeType": "image/jpeg"})
+                }
+                _ => json!({"type": "text", "text": text}),
+            };
+            json!({"content": [content], "isError": reply["failed"]})
         }
         _ => {
             return Some(json!({"jsonrpc": "2.0", "id": id,
@@ -131,6 +138,7 @@ mod tests {
             monitor: Default::default(),
             approvals: Default::default(),
             act: Default::default(),
+            jobs: Default::default(),
             wake: Arc::new(|| ()),
         })
         .unwrap();
@@ -148,11 +156,23 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap().to_string())
             .collect();
-        assert_eq!(names, tools::NAMES);
+        assert_eq!(names[..names.len() - 1], tools::NAMES);
+        assert_eq!(names.last().unwrap(), tools::LOOK);
         let message = json!({"id": 2, "method": "tools/call", "params": {"name": "x"}});
         assert_eq!(
             respond(&message, call).unwrap()["result"]["content"][0]["text"],
             "x"
+        );
+        let picture = |_: &str, _: &Value| {
+            Ok(json!({"text": format!("{}QUJD", tools::PICTURE), "failed": false}))
+        };
+        let seen = |name| {
+            let ask = json!({"id": 4, "method": "tools/call", "params": {"name": name}});
+            respond(&ask, picture).unwrap()["result"]["content"][0]["type"].clone()
+        };
+        assert_eq!(
+            (seen(tools::LOOK), seen("list_apps")),
+            (json!("image"), json!("text"))
         );
         assert!(respond(&json!({"method": "notifications/initialized"}), call).is_none());
         assert!(respond(&json!({"id": 3, "method": "other"}), call).unwrap()["error"].is_object());

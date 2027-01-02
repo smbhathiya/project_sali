@@ -11,6 +11,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -74,7 +75,7 @@ impl Speech {
     }
 }
 
-const RATE: usize = 16000;
+pub const RATE: usize = 16000;
 /// 30 milliseconds of sound.
 const FRAME: usize = 480;
 /// Names that Whisper would otherwise mistake for other words. Only names: from noise, Whisper
@@ -419,7 +420,7 @@ impl Cutter {
 }
 
 /// The microphone, as 16-bit sound with 16000 values in a second.
-struct Microphone {
+pub struct Microphone {
     device: HWAVEIN,
     // Boxed, because Windows keeps pointers to both while it records.
     blocks: Vec<(Box<WAVEHDR>, Box<[i16; RATE / 20]>)>,
@@ -429,7 +430,7 @@ struct Microphone {
 const HEADER: u32 = size_of::<WAVEHDR>() as u32;
 
 impl Microphone {
-    fn open(number: u32) -> Result<Self> {
+    pub fn open(number: u32) -> Result<Self> {
         let format = WAVEFORMATEX {
             wFormatTag: 1,
             nChannels: 1,
@@ -480,7 +481,7 @@ impl Microphone {
     }
 
     /// What was recorded since the last time.
-    fn read(&mut self) -> Result<Vec<i16>> {
+    pub fn read(&mut self) -> Result<Vec<i16>> {
         let mut out = vec![];
         loop {
             let (header, sound) = &mut self.blocks[self.next];
@@ -528,6 +529,96 @@ pub fn listen(
         std::thread::sleep(Duration::from_millis(30));
         microphone.read().map(Some)
     })
+}
+
+/// What follows "Hey Sali", in lower case. None if nobody called her.
+fn called(text: &str) -> Option<String> {
+    const HELLO: [&str; 8] = ["hey", "hay", "hi", "hello", "ok", "okay", "a", "he"];
+    const NAME: [&str; 12] = [
+        "sali", "sally", "saly", "sallie", "salley", "sari", "sully", "salli", "solly", "sahli",
+        "saali", "sarli",
+    ];
+    let text = text.to_lowercase();
+    let words = text.split(|c: char| !c.is_alphanumeric() && c != '\'');
+    let words: Vec<_> = words.filter(|w| !w.is_empty()).collect();
+    let at = words
+        .windows(2)
+        .take(3)
+        .position(|w| HELLO.contains(&w[0]) && NAME.contains(&w[1]))?;
+    Some(words[at + 2..].join(" "))
+}
+
+/// Can Sali listen for her name? It is an English name, so this needs the English model.
+pub fn can_wait() -> bool {
+    folder().is_ok_and(|f| missing_in(&f, Speech::English) == 0)
+}
+
+/// Waits until somebody says "Hey Sali", and gives what they said after it. The sound of
+/// everything else is forgotten at once.
+pub fn wait_for_name(speech: Speech, stop: &AtomicBool) -> Result<Option<String>> {
+    let folder = folder()?;
+    let number = crate::microphone::find()
+        .context("There is no microphone")?
+        .number;
+    let mut microphone = Microphone::open(number)?;
+    let mut cutter = Cutter::default();
+    while !stop.load(SeqCst) {
+        std::thread::sleep(Duration::from_millis(30));
+        for sentence in cutter.push(&microphone.read()?) {
+            if let Some(rest) = name_in(&folder, speech, &sentence)? {
+                return Ok(Some(rest));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn name_in(folder: &Path, speech: Speech, sentence: &[i16]) -> Result<Option<String>> {
+    // The name comes first, so the rest of a long sentence is not worth the work.
+    let start = &sentence[..sentence.len().min(3 * RATE)];
+    let (text, _) = run(folder, ENGLISH.file, "en", start)?;
+    let Some(rest) = called(&text) else {
+        return Ok(None);
+    };
+    if rest.is_empty() && sentence.len() == start.len() {
+        return Ok(Some(rest));
+    }
+    let whole = recognise(folder, speech, sentence)?;
+    // In Sinhala letters her name looks different: it is then the first two words.
+    let after = called(&whole).unwrap_or_else(|| {
+        let words: Vec<_> = whole.split_whitespace().skip(2).collect();
+        words.join(" ")
+    });
+    Ok(Some(after))
+}
+
+/// Listens for her name on its own thread, until this is dropped.
+pub struct Waiting {
+    stop: Arc<AtomicBool>,
+    /// What was said after the name, or why she can't listen for it.
+    pub called: Receiver<Result<String, String>>,
+}
+
+impl Waiting {
+    pub fn start(speech: Speech, wake: impl Fn() + Send + 'static) -> Self {
+        let (tx, called) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let until = stop.clone();
+        std::thread::spawn(move || {
+            let result = wait_for_name(speech, &until);
+            if let Some(answer) = result.map_err(|e| e.to_string()).transpose() {
+                let _ = tx.send(answer);
+                wake();
+            }
+        });
+        Self { stop, called }
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.stop.store(true, SeqCst);
+    }
 }
 
 /// `next` gives more sound, or None when there is no more.
@@ -656,6 +747,47 @@ mod tests {
     }
 
     #[test]
+    fn comes_only_when_called() {
+        let rest = |text: &str| called(text);
+        assert_eq!(rest("Hey, Sally.").as_deref(), Some(""));
+        assert_eq!(
+            rest("Hey Sali, what time is it?").as_deref(),
+            Some("what time is it")
+        );
+        assert_eq!(rest("Um, hello Sali!").as_deref(), Some(""));
+        for other in [
+            "Sally went home.",
+            "Hey, sorry.",
+            "I said hi to my friend, hey Sali",
+            "",
+            "Hey",
+        ] {
+            assert_eq!(rest(other), None, "{other}");
+        }
+    }
+
+    /// Needs the same folders as the next test.
+    #[test]
+    #[ignore = "needs Whisper and recordings"]
+    fn live_hears_her_name() {
+        let folder = PathBuf::from(std::env::var_os("SALI_WHISPER").unwrap());
+        for file in std::fs::read_dir(std::env::var_os("SALI_SOUNDS").unwrap()).unwrap() {
+            let file = file.unwrap().path();
+            let found = name_in(&folder, Speech::Both, &read_wav(&file)).unwrap();
+            let name = file.file_stem().unwrap().to_string_lossy().to_string();
+            println!("{name}: {found:?}");
+            assert_eq!(found.is_some(), name.contains("Hey Sali"), "{name}");
+        }
+    }
+
+    fn read_wav(file: &Path) -> Vec<i16> {
+        let bytes = std::fs::read(file).unwrap();
+        let start = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
+        let sound = bytes[start..].chunks_exact(2);
+        sound.map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+    }
+
+    #[test]
     fn notices_another_language() {
         let report = |l| format!("whisper_full_with_state: auto-detected language: {l} (p = 0.9)");
         assert_eq!(other_language(&report("hi")).as_deref(), Some("hi"));
@@ -710,10 +842,7 @@ mod tests {
             .collect();
         files.sort();
         for file in files {
-            let bytes = std::fs::read(&file).unwrap();
-            let start = bytes.windows(4).position(|w| w == b"data").unwrap() + 8;
-            let sound = bytes[start..].chunks_exact(2);
-            let mut sound: Vec<i16> = sound.map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+            let mut sound = read_wav(&file);
             sound.extend(noise(1.0, |_| 20.0));
             let mut pieces = sound.chunks(800).map(<[i16]>::to_vec);
             let heard = std::sync::Mutex::new(vec![]);
