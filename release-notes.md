@@ -7,19 +7,19 @@ Sali is a small desktop companion for Windows.
 ## What she does
 
 - Watches the processor, memory, disks and network, and can ask apps to close.
-- Cleans temporary files and browser caches.
+- Cleans caches, finds big files, and helps you remove apps.
 - Chats with Claude about your PC, through Anthropic's official Claude Code.
 - Encrypted chat and file sharing with people on your network: one person, several or everyone.
-- Notes and reminders.
+- Notes, reminders and a focus timer.
 
 ## New in this version
 
-- While you talk, Sali offers **Get Whisper** until you have it, so she gets fewer words wrong.
-- Sali picks a real microphone, never Stereo Mix, and Settings shows which one she listens through.
-- Sali can understand you much better: press **Get Whisper** in Settings, under Voice (190 MB). It runs on your PC, and your voice stays there.
-- Talk on without pressing the microphone again: after each answer, Sali listens for your next question. Say "stop" to end.
-- Updates and all other notifications appear below the pill, and **Update now** works right there.
-- **Boost memory** in the Monitor tab: background apps give back memory they aren't using. Nothing is closed.
-- Sali tells you when memory or a disk is almost full, the battery is low, or the processor is busy for long, with a button to fix it.
-- The girl is a little smaller and keeps her size when you pick her up. After a fall she sits on the floor for a moment before she gets up.
-- The scroll bar is now a thin line that only shows while the mouse is on a list.
+- **Sinhala.** Choose Sinhala, English or both. Press the microphone once and Sali offers the speech files, which every PC needs for good recognition.
+- **"Hey Sali"** calls her without a click. Turn it on in Settings, under Voice.
+- **Ask for more:** reminders, volume, brightness, music, opening apps, locking or turning off the PC, and questions about your screen. Sali asks before anything serious.
+- **Tools** replaces Clean: big files, uninstall, startup apps, internet speed, clipboard history, focus timer and a weekly report.
+- **Monitor** shows the graphics card, and the temperature on PCs that share it.
+- **People:** voice messages, a picture of your screen, and the text you copied.
+- Sali tells you when the internet is gone and when it is back.
+- The girl dozes late at night and dances after a cleaning.
+- Buttons have no needless arrows any more.

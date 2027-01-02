@@ -19,13 +19,28 @@ const CHOSEN: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Startu
 #[derive(Clone, Debug, PartialEq)]
 pub struct Startup {
     pub name: String,
-    pub command: String,
+    /// The file that starts, such as "chrome.exe".
+    pub program: String,
     pub on: bool,
     /// For all users. Changing it needs an administrator, so Sali only shows it.
     pub everyone: bool,
     /// The part of `CHOSEN` where it is remembered.
     list: &'static str,
     value: String,
+}
+
+/// Some apps add a long number to their name, which tells you nothing.
+fn readable(name: &str) -> String {
+    let number = |end: &str| end.len() >= 16 && end.chars().all(|c| c.is_ascii_hexdigit());
+    match name.rsplit_once('_') {
+        Some((start, end)) if !start.is_empty() && number(end) => start.into(),
+        _ => name.into(),
+    }
+}
+
+fn program(command: &str) -> String {
+    let path = split(command).map_or_else(|| command.into(), |(program, _)| program);
+    path.rsplit('\\').next().unwrap_or_default().into()
 }
 
 /// Even numbers mean on. Without an entry, it is on.
@@ -57,8 +72,8 @@ pub fn startup_apps() -> Vec<Startup> {
         for value in key.names().into_iter().filter(|n| !n.is_empty()) {
             let entry = chosen.as_ref().and_then(|c| c.bytes(&value));
             found.push(Startup {
-                name: value.clone(),
-                command: key.text(&value).unwrap_or_default(),
+                name: readable(&value),
+                program: key.text(&value).map(|c| program(&c)).unwrap_or_default(),
                 on: is_on(entry.as_deref()),
                 everyone: root == Root::Machine,
                 list,
@@ -92,7 +107,7 @@ pub fn startup_apps() -> Vec<Startup> {
             let entry = chosen.as_ref().and_then(|c| c.bytes(&value));
             found.push(Startup {
                 name: value.trim_end_matches(".lnk").into(),
-                command: file.path().display().to_string(),
+                program: "In the startup folder".into(),
                 on: is_on(entry.as_deref()),
                 everyone: root == Root::Machine,
                 list: "StartupFolder",
@@ -403,6 +418,9 @@ mod tests {
             ("MsiExec.exe".into(), "/I{1}".into())
         );
         assert!(split("rundll32 something").is_none());
+        assert_eq!(program(r#""C:\Program Files\Edge\msedge.exe" --hidden"#), "msedge.exe");
+        assert_eq!(readable("EdgeLaunch_8714F0D917266FE3AFB7"), "EdgeLaunch");
+        assert_eq!(readable("My_App"), "My_App");
     }
 
     /// Only reads, and recycles a file that it made itself.

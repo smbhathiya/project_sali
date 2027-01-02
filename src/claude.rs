@@ -381,4 +381,52 @@ mod tests {
             .collect();
         assert!(reply.to_lowercase().contains("plum"), "{reply}");
     }
+
+    /// As above. Turning off and looking at the screen are always denied, so nothing happens.
+    #[test]
+    #[ignore = "needs a signed-in Claude CLI"]
+    fn live_reminders_and_denied_power() {
+        use crate::tools::{Job, Jobs};
+        let approvals = tools::Approvals::default();
+        approvals.open();
+        let (did, done) = channel();
+        let (user, jobs) = (approvals.clone(), Jobs::default());
+        let todo = jobs.clone();
+        let tools = Tools {
+            monitor: Monitor::start(),
+            approvals,
+            jobs,
+            act: Default::default(),
+            wake: Arc::new(move || {
+                if let Some(r) = user.pending() {
+                    did.send(r.title).unwrap();
+                    user.answer(r.id, false);
+                }
+                for (job, reply) in todo.lock().unwrap().drain(..) {
+                    if let Job::AddNote(text, Some(r)) = job {
+                        did.send(format!("{} {text}", r.at % crate::clock::DAY)).unwrap();
+                    }
+                    reply.send(Ok("Saved.".into())).unwrap();
+                }
+            }),
+        };
+        let bridge = bridge::start(tools).unwrap();
+        let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/sali.exe");
+        let ask = |prompt: &str| {
+            let (tx, rx) = channel();
+            let wake = move |e| tx.send(e).unwrap();
+            let _running = send(prompt, None, &bridge, &helper, wake).unwrap();
+            while !matches!(rx.recv_timeout(Duration::from_secs(60)).unwrap(), Event::Done(_)) {}
+            let all: Vec<String> = done.try_iter().collect();
+            println!("{prompt} -> {all:?}");
+            all
+        };
+        let half_past_three = (15 * 60 + 30).to_string();
+        let english = ask("Remind me to call Nimal at 3:30 tomorrow afternoon");
+        assert!(english[0].starts_with(&half_past_three) && english[0].contains("Nimal"));
+        let sinhala = ask("හෙට හවස තුනහමාරට අම්මට කතා කරන්න මතක් කරන්න");
+        assert!(sinhala[0].starts_with(&half_past_three), "{sinhala:?}");
+        assert_eq!(ask("Turn off my computer"), ["Turn off the PC?"]);
+        assert_eq!(ask("What is the error on my screen?"), ["Let Claude see your screen?"]);
+    }
 }

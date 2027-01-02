@@ -140,7 +140,8 @@ fn tile(ui: &mut Ui, width: f32, picture: char, name: &str, hint: &str, live: bo
 /// A name with a line below it, and room for buttons on the right.
 fn row(ui: &mut Ui, name: &str, about: &str, buttons: impl FnOnce(&mut Ui)) {
     theme::card(ui, |ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        let size = vec2(ui.available_width(), 34.0);
+        ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
             buttons(ui);
             ui.with_layout(Layout::top_down(Align::Min), |ui| {
                 ui.spacing_mut().item_spacing.y = 1.0;
@@ -260,7 +261,7 @@ impl Toolbox {
                 let about = match (app.everyone, app.on) {
                     (true, true) => "On for everybody. Change it in the Task Manager.",
                     (true, false) => "Off for everybody",
-                    (false, _) => &app.command,
+                    (false, _) => &app.program,
                 };
                 row(ui, &app.name, about, |ui| {
                     let (mut on, can) = (app.on, !app.everyone);
@@ -344,7 +345,7 @@ impl Toolbox {
                     if theme::icon_button(ui, icon::OPEN_FOLDER, "Show in folder").clicked() {
                         crate::shell::show_in_folder(&file.path);
                     }
-                    theme::badge(ui, bytes(file.size));
+                    ui.label(strong(bytes(file.size)));
                 });
             }
         });
@@ -396,7 +397,7 @@ impl Toolbox {
                         self.sure = Some(app.name.clone());
                     }
                     if app.size > 0 {
-                        theme::badge(ui, bytes(app.size));
+                        ui.label(strong(bytes(app.size)));
                     }
                 });
             }

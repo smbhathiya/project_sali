@@ -3,13 +3,14 @@
 A small Windows desktop companion: a liquid-glass pill at the top of the screen, or Sali
 herself standing at the bottom. Either one opens a liquid-glass panel.
 
-- **Monitor**: processor, memory, disks, network and the apps that use the most memory. **Boost memory**
+- **Monitor**: processor, graphics, memory, disks, network, the temperature where the PC shares it, and the apps that use the most memory. **Boost memory**
   makes background apps give back memory they aren't using, without closing them. You
   can ask an app to close from here.
-- **Clean**: measures and clears temporary files, browser caches, graphics caches and crash
-  reports.
-- **Claude**: chat with Claude about this PC. Claude can look things up, and can clean caches
-  or close an app only after you press Allow.
+- **Tools**: clean caches, find big files, uninstall apps, choose what starts with Windows, test
+  your internet, see what you copied, focus with a timer, and read a weekly report.
+- **Claude**: chat with Claude about this PC. Claude can look things up, set
+  reminders, change the sound and brightness, and open apps. It cleans, closes an app, looks at
+  your screen or turns off the PC only after you press Allow.
 - **People**: encrypted chat and file sharing with others on your network who use Sali, with one
   person, several, or everyone.
 - **Notes**: write things down, and be reminded once, every day or every week.
@@ -67,7 +68,9 @@ reminder pops up in the top right corner and stays until you press **Done** or *
   and the sound off.
 - Nothing pops up while the screen is locked, or filled by a game or a presentation. It waits.
 - Notes are saved in `%LOCALAPPDATA%\Sali\notes.dat`, encrypted for your Windows account.
-  Claude has no access to them.
+  Claude can add a note or a reminder, and reads your open notes when you ask about them.
+- While the focus timer runs, everything except reminders waits.
+- Sali also tells you when the internet is gone for more than ten seconds, and when it is back.
 
 ## Connect Claude
 
@@ -99,15 +102,42 @@ off in Settings.
 
 The microphone buttons only show while a microphone is connected.
 
-For much better recognition, press **Get Whisper** while you talk to Sali, or in Settings, under Voice. It downloads
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp) and its *small* model (190 MB), and checks
-both before using them. Whisper runs on your PC: Sali gives it the sound straight from memory, and
-saves none of it. Your words appear after you pause. Sali tells it to expect English.
+Say what you need, for example "remind me to call Nimal at half past three", "turn the volume down",
+"open Chrome" or "what does this error on my screen mean".
 
-Without Whisper, Sali uses the speech recognition that comes with Windows, in the languages
-Windows has it for, such as English. The voices come with Windows too. All of this works without
-the internet, and your voice isn't recorded. The microphone turns off when you press **Done** or
-**Send**, close the panel, or say nothing for 12 seconds. Claude gets the text you send, like any other message.
+**The speech files.** The first time you press the microphone, Sali asks to download the speech
+recognition for the language you choose: English (190 MB), Sinhala, or both (about 450 MB). It is
+[whisper.cpp](https://github.com/ggml-org/whisper.cpp) with its *small* model for English, and
+[a small model trained for Sinhala](https://huggingface.co/ceylonailabs/whisper-small-sinhala-ggml)
+by Ceylon AI Labs (Apache 2.0). With **Both**, Sali notices which one you speak. Each file is checked
+before it is used. All of it runs on your PC: Sali gives it the sound straight from memory and
+saves none of it. Each PC needs its own download.
+
+Windows has no Sinhala voice, so a Sinhala answer is shown but not spoken. Without the files, Sali
+uses the recognition that comes with Windows, which is much weaker and knows no Sinhala.
+
+**Hey Sali.** Turn this on in Settings, under Voice, and say "Hey Sali, what time is it?" while you see
+the pill. The microphone is then on all the time, and a red dot on its button says so. The sound
+stays on this PC and is forgotten at once. It needs the English files.
+
+Otherwise the microphone turns off when you press **Done** or **Send**, close the panel, or say
+nothing for 12 seconds. Claude gets the text you send, like any other message.
+
+## The tools
+
+- **Clean** clears a fixed list of caches.
+- **Big files** lists files of 100 MB or more in your user folder, not those of apps. A file you
+  delete goes to the Recycle Bin.
+- **Uninstall** shows each app's size and, where Windows knows it, when you last used it. It starts
+  the app's own uninstaller.
+- **Startup apps** works like the list in the Task Manager. Entries for all users need an
+  administrator, so Sali only shows them.
+- **Speed test** uses Cloudflare's servers, only when you press the button, and up to 450 MB.
+- **Clipboard** is off until you turn it on. It keeps the last 30 texts in memory until Sali closes.
+  What password managers mark as private is left out. A password copied from elsewhere is not.
+- **Focus timer** holds back what Sali has to say. It doesn't silence other apps.
+- **Weekly report** sums up the last 7 days. The numbers are saved in
+  `%LOCALAPPDATA%\Sali\week.dat`, encrypted for your Windows account.
 
 ## Chat with people on your network
 
@@ -124,9 +154,16 @@ private networks. Guest Wi-Fi often keeps PCs apart, and then nobody appears.
 - Messages to someone offline aren't delivered later by themselves. Press **Send again**.
 - Claude has no access to these chats.
 
+## Voice messages, pictures and copied text
+
+The microphone in a chat records a voice message of up to 3 minutes. It is sent as a file, with a
+**Play** button for the other person once they accept it. The paper clip also adds a picture of your
+screen, without Sali on it, or puts the text you copied into the box. Nothing goes out until you press **Send**.
+Recordings and pictures you send stay in `%LOCALAPPDATA%\Sali\outgoing`, not encrypted, for about a week.
+
 ## Send files
 
-- **To one person or to everyone:** open the chat and press the paper clip, or drop files on the
+- **To one person or to everyone:** open the chat and press the paper clip and then **Files**, or drop files on the
   panel. Then press **Send**.
 - **To several people:** press **Send files** under the list of people, and tick who should get them.
 
