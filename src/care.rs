@@ -14,6 +14,8 @@ use windows_sys::Win32::UI::Shell::{
 
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Here Windows and its Task Manager remember what you turned off.
+/// Sali's own name among the apps that start with Windows.
+const ME: &str = "Sali";
 const CHOSEN: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -52,6 +54,43 @@ fn entry(on: bool) -> [u8; 12] {
     let mut entry = [0; 12];
     entry[0] = if on { 2 } else { 3 };
     entry
+}
+
+/// Does Sali herself start with Windows?
+pub fn starts_with_windows() -> bool {
+    starts(RUN, CHOSEN)
+}
+
+fn starts(run: &str, chosen: &str) -> bool {
+    let there = Key::open(Root::User, run, false).is_some_and(|k| k.text(ME).is_some());
+    let chosen = Key::open(Root::User, &format!(r"{chosen}\Run"), false);
+    there && is_on(chosen.and_then(|c| c.bytes(ME)).as_deref())
+}
+
+pub fn start_with_windows(on: bool) -> Result<()> {
+    set_start(RUN, CHOSEN, &std::env::current_exe()?, on)
+}
+
+fn set_start(run: &str, chosen: &str, program: &Path, on: bool) -> Result<()> {
+    let refused = "Windows doesn't let me change this";
+    let key = Key::create(run).context(refused)?;
+    if on {
+        ensure!(key.set_text(ME, &format!("\"{}\"", program.display())), refused);
+        // It may have been turned off in the Task Manager before.
+        if let Some(chosen) = Key::open(Root::User, &format!(r"{chosen}\Run"), true) {
+            chosen.delete(ME);
+        }
+    } else if key.text(ME).is_some() {
+        ensure!(key.delete(ME), refused);
+    }
+    Ok(())
+}
+
+/// Is this the Sali that Setup installed, and not one that is being built or tried?
+pub fn is_installed() -> bool {
+    let place = std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join(r"Programs\Sali"));
+    let program = std::env::current_exe().ok();
+    place.is_some_and(|place| program.is_some_and(|p| p.parent() == Some(&place)))
 }
 
 pub fn startup_apps() -> Vec<Startup> {
@@ -357,6 +396,31 @@ pub fn uninstall(app: &Installed) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sali_can_start_with_windows() {
+        // Not the real place, so nothing on this PC changes.
+        let place = format!(r"Software\SaliTest{}", std::process::id());
+        let (run, chosen) = (format!(r"{place}\Run"), format!(r"{place}\Chosen"));
+        assert!(!starts(&run, &chosen));
+        set_start(&run, &chosen, Path::new(r"C:\My Apps\sali.exe"), true).unwrap();
+        let key = Key::open(Root::User, &run, false).unwrap();
+        assert_eq!(key.text(ME).as_deref(), Some(r#""C:\My Apps\sali.exe""#));
+        assert!(starts(&run, &chosen));
+        let off = Key::create(&format!(r"{chosen}\Run")).unwrap();
+        off.set_bytes(ME, &entry(false));
+        assert!(!starts(&run, &chosen), "turned off in the Task Manager");
+        set_start(&run, &chosen, Path::new("sali.exe"), true).unwrap();
+        assert!(starts(&run, &chosen));
+        set_start(&run, &chosen, Path::new("sali.exe"), false).unwrap();
+        assert!(!starts(&run, &chosen));
+        let path = crate::control::wide(&place);
+        // SAFETY: the path ends with zero, and only this test uses it.
+        unsafe {
+            use windows_sys::Win32::System::Registry::*;
+            RegDeleteTreeW(HKEY_CURRENT_USER, path.as_ptr());
+        }
+    }
 
     #[test]
     fn startup_choices_match_the_task_manager() {

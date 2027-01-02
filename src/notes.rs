@@ -80,6 +80,36 @@ pub struct Alerts {
     /// Remember copied text while Sali runs.
     #[serde(default)]
     pub clipboard: bool,
+    /// Speak with the natural voice, and with which one.
+    #[serde(default = "yes")]
+    pub natural: bool,
+    #[serde(default = "first_voice")]
+    pub speaker: i32,
+    /// Sali was added to the apps that start with Windows. It happens once; then it is up to you.
+    #[serde(default)]
+    pub startup: bool,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self {
+            messages: true,
+            warnings: true,
+            sound: true,
+            aloud: false,
+            keep_listening: true,
+            speech: Speech::default(),
+            wake_word: false,
+            clipboard: false,
+            natural: true,
+            speaker: first_voice(),
+            startup: false,
+        }
+    }
+}
+
+fn first_voice() -> i32 {
+    1
 }
 
 fn yes() -> bool {
@@ -108,16 +138,7 @@ impl Notes {
             None => Saved {
                 notes: vec![],
                 last_id: 0,
-                alerts: Alerts {
-                    messages: true,
-                    warnings: true,
-                    sound: true,
-                    aloud: false,
-                    keep_listening: true,
-                    speech: Speech::default(),
-                    wake_word: false,
-                    clipboard: false,
-                },
+                alerts: Alerts::default(),
             },
         };
         Ok(Self {

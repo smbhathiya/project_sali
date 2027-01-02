@@ -27,8 +27,9 @@ use crate::monitor::{Load, Monitor};
 use crate::tools::{Approvals, Job, Tools};
 use crate::notes::Notes;
 use crate::speed::{Connection, Drops};
+use crate::voice::Voice;
 use crate::week::Week;
-use crate::{bridge, clock, windows};
+use crate::{bridge, care, clock, windows};
 use eframe::egui::{
     self, Align, CentralPanel, Context, Frame, Key, Layout, Margin, PointerButton, Pos2,
     Rect, ScrollArea, Sense, Stroke, Ui, Vec2,
@@ -142,6 +143,8 @@ impl Outside {
 }
 
 pub struct App {
+    /// Does Sali start with Windows? Looked up when the panel opens.
+    starts: Option<bool>,
     tools: Tools,
     mode: AvatarMode,
     avatar: avatar::Avatar,
@@ -305,7 +308,7 @@ impl App {
         let people = people::People::new(ctx);
         let panel = people.is_new();
         let chat = chat::Chat::new(ctx, bridge, helper, tools.approvals.clone());
-        Ok(Self {
+        let mut app = Self {
             tools,
             mode: initial_avatar_mode(),
             avatar: avatar::Avatar::new(person),
@@ -344,7 +347,20 @@ impl App {
             last_focused: false,
             clean_frames: 4,
             quitting: false,
-        })
+            starts: None,
+        };
+        app.join_startup();
+        Ok(app)
+    }
+
+    /// An installed Sali starts with Windows, unless you have said no to it before.
+    fn join_startup(&mut self) {
+        let Ok(notes) = &mut self.notes else { return };
+        let mut alerts = notes.alerts();
+        if !alerts.startup && care::is_installed() {
+            alerts.startup = care::start_with_windows(true).is_ok();
+            notes.set_alerts(alerts);
+        }
     }
 
     /// Does what Claude asked for with your notes.
@@ -393,16 +409,7 @@ impl App {
     fn alerts(&self) -> crate::notes::Alerts {
         match &self.notes {
             Ok(notes) => notes.alerts(),
-            Err(_) => crate::notes::Alerts {
-                messages: true,
-                warnings: true,
-                sound: true,
-                aloud: false,
-                keep_listening: true,
-                speech: Default::default(),
-                wake_word: false,
-                clipboard: false,
-            },
+            Err(_) => Default::default(),
         }
     }
 
@@ -522,11 +529,17 @@ impl App {
         }
     }
 
-    /// The pill on the screen, if nothing hangs below it that belongs to the panel.
+    /// The pill or the girl on the screen, if nothing hangs there that belongs to the panel.
     fn free_pill(&self, win: Option<Rect>) -> Option<Rect> {
-        let free = self.shown && !self.panel && self.mode == AvatarMode::Liquid;
-        let win = win.filter(|_| free)?;
-        Some(Rect::from_center_size(win.center(), self.liquid.pill_size()))
+        let win = win.filter(|_| self.shown && !self.panel)?;
+        Some(match self.mode {
+            AvatarMode::Liquid => Rect::from_center_size(win.center(), self.liquid.pill_size()),
+            AvatarMode::Girl => {
+                let body = self.avatar.body();
+                let foot = win.center_bottom();
+                Rect::from_min_max(foot - vec2(body.x * 0.5, body.y), foot + vec2(body.x * 0.5, 0.0))
+            }
+        })
     }
 
     fn press_microphone(&mut self, ctx: &Context) {
@@ -550,7 +563,7 @@ impl App {
             return;
         };
         let area = screen(ctx, pill.center());
-        let (pressed, reshaped) = self.talk.show(ctx, &self.glass, area, pill, &talk, self.chat.can_listen());
+        let (pressed, reshaped) = self.talk.show(ctx, &self.glass, area, pill, &talk, self.chat.can_listen(), self.chat.level());
         if reshaped {
             self.clean_frames = self.clean_frames.max(4);
         }
@@ -615,10 +628,26 @@ impl App {
         }
     }
 
+    /// The girl has no microphone to draw on, so a small one beside her says that she waits for
+    /// her name.
+    fn show_waiting(&self, ui: &Ui) {
+        if self.mode != AvatarMode::Girl || !self.shown || !self.chat.waits_for_name() {
+            return;
+        }
+        let at = ui.max_rect().center_bottom() - vec2(58.0, self.avatar.body().y - 26.0);
+        let font = theme::icon_font(14.0);
+        for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let edge = egui::Color32::from_black_alpha(150);
+            ui.painter().text(at + vec2(x, y), egui::Align2::CENTER_CENTER, icons::MIC, font.clone(), edge);
+        }
+        ui.painter().text(at, egui::Align2::CENTER_CENTER, icons::MIC, font, egui::Color32::WHITE);
+    }
+
     fn open(&mut self, tab: Tab) {
         self.tab = tab;
         self.panel = true;
         self.microphone = None;
+        self.starts = None;
     }
 
     fn set_avatar_mode(&mut self, ctx: &Context, mode: AvatarMode) {
@@ -865,6 +894,11 @@ impl App {
         self.people.settings(ui);
         theme::card(ui, |ui| {
             theme::heading(ui, icons::SMILE, "Companion");
+            let starts = self.starts.get_or_insert_with(care::starts_with_windows);
+            if ui.checkbox(starts, "Start with Windows").changed() {
+                let _ = care::start_with_windows(*starts);
+                self.starts = None;
+            }
             ui.label(theme::quiet(
                 "The pill floats at the top of the screen. The girl stands at the bottom.",
             ));
@@ -904,7 +938,7 @@ impl App {
                     ui.checkbox(&mut alerts.wake_word, "Come when I say \"Hey Sali\"");
                     if alerts.wake_word {
                         ui.label(theme::muted(if crate::whisper::can_wait() {
-                            "The microphone then stays on while you see the pill. Nothing is saved or sent, but it uses some power."
+                            "The microphone then stays on while you see Sali. Nothing is saved or sent to others, but it uses some power and memory."
                         } else {
                             "For this, choose English or Both below and get the download."
                         }));
@@ -924,6 +958,29 @@ impl App {
                 } else {
                     self.microphone = None;
                 }
+                let before = (alerts.natural, alerts.speaker);
+                ui.label(strong("My voice"));
+                let kinds = [(true, "Natural"), (false, "Windows")];
+                if let Some(natural) = theme::choices(ui, alerts.natural, &kinds) {
+                    alerts.natural = natural;
+                }
+                if alerts.natural {
+                    let voices = [(0, "1"), (1, "2"), (2, "3"), (3, "4"), (4, "5")];
+                    if let Some(speaker) = theme::choices(ui, alerts.speaker, &voices) {
+                        alerts.speaker = speaker;
+                    }
+                }
+                let there = !alerts.natural || crate::whisper::voice_folder().is_some();
+                let voice = if alerts.natural { Voice::Natural(alerts.speaker) } else { Voice::Windows };
+                self.chat.set_voice(voice);
+                if there
+                    && (theme::subtle_button(ui, icons::SPEAKER, "Hear it").clicked()
+                        || before != (alerts.natural, alerts.speaker))
+                {
+                    self.chat.try_voice();
+                }
+                ui.label(theme::muted("The natural voice speaks English. Sinhala answers are shown, not spoken."));
+                ui.add_space(4.0);
                 self.ears.show(ui, &mut alerts.speech);
                 notes.set_alerts(alerts);
             });
@@ -976,20 +1033,32 @@ impl eframe::App for App {
         self.chat.aloud = alerts.aloud;
         self.chat.keep_listening = alerts.keep_listening;
         self.chat.speech = alerts.speech;
-        self.chat.wake_word = alerts.wake_word && self.shown && self.mode == AvatarMode::Liquid && !self.panel;
-        self.chat.ears_ready = self.ears.are_ready(alerts.speech);
+        self.chat.wake_word = alerts.wake_word && (self.shown || self.panel) && !self.people.is_recording();
+        self.chat.set_voice(if alerts.natural { Voice::Natural(alerts.speaker) } else { Voice::Windows });
+        self.chat.ears_ready = self.ears.are_ready(alerts.speech, alerts.natural);
         if std::mem::take(&mut self.chat.needs_ears) {
             self.ears.asking = true;
         }
         // The microphone is only on while you can see that it is.
-        let pill = self.shown && self.mode == AvatarMode::Liquid;
-        if self.panel || !pill {
+        if self.panel || !self.shown {
             self.chat.end_talk();
         }
         if (!self.panel || self.tab != Tab::Claude) && self.chat.talk().is_none() {
             self.chat.stop_listening();
         }
         self.chat.poll(ctx, ctx.input(|i| i.time));
+        if std::mem::take(&mut self.chat.woke) {
+            if self.chat.talk().is_some() {
+                // The panel gives way, so you see that she listens.
+                (self.panel, self.shown) = (false, true);
+                let now = ctx.input(|i| i.time);
+                self.avatar.play(Action::Greet, now);
+                self.liquid.wake(now);
+            } else {
+                // The Claude tab says what is missing.
+                self.open(Tab::Claude);
+            }
+        }
         self.do_jobs(ctx.input(|i| i.time));
         self.people.microphone = self.chat.can_listen();
         self.toolbox.history.set(alerts.clipboard);
@@ -1036,6 +1105,7 @@ impl eframe::App for App {
         }
         self.liquid.microphone = self.chat.can_listen() || self.chat.listening();
         self.liquid.waits = self.chat.waits_for_name();
+        self.liquid.level = self.chat.level();
         let talking = self.chat.talking(now);
         let mood = acting::Mood {
             resting: !self.beside_her(),
@@ -1072,6 +1142,7 @@ impl eframe::App for App {
                 self.press_microphone(&ctx);
             } else if clicked.is_some() {
                 self.panel = !self.panel;
+                self.starts = None;
                 if self.unread > 0 {
                     self.tab = Tab::People;
                 }
@@ -1098,6 +1169,7 @@ impl eframe::App for App {
             self.panel_new = true;
         }
         self.point_out_messages(ui, now);
+        self.show_waiting(ui);
         self.show_talk(&ctx, win_rect);
         self.notify(&ctx, win_rect, now);
 

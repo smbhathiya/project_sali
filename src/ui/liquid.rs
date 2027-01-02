@@ -5,7 +5,7 @@ use super::acting::{Action, Mood};
 use super::theme::{self, icon};
 use crate::windows;
 use eframe::egui::{
-    Align2, Color32, Context, CursorIcon, PaintCallback, PointerButton, Pos2, Rect, Sense, Stroke, Ui, Vec2,
+    Align2, Color32, Context, CursorIcon, PaintCallback, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
     ViewportCommand, pos2, vec2,
 };
 use eframe::egui_glow::CallbackFn;
@@ -195,8 +195,11 @@ pub struct Liquid {
     passthrough: bool,
     /// Show the microphone. The PC has one.
     pub microphone: bool,
-    /// The microphone is on for "Hey Sali", and a dot says so.
+    /// The microphone is on for "Hey Sali", and a thin ring says so.
     pub waits: bool,
+    /// How loud you are, from 0 to 1.
+    pub level: f32,
+    woke_at: Option<f64>,
 
     /// Interactive drag: stretches with liquid tension first, then detaches smoothly if pulled far.
     dragging: bool,
@@ -226,6 +229,8 @@ impl Default for Liquid {
             passthrough: false,
             microphone: false,
             waits: false,
+            level: 0.0,
+            woke_at: None,
             dragging: false,
             os_drag: false,
             detached: false,
@@ -280,22 +285,53 @@ impl Liquid {
         }
     }
 
+    /// Nothing is painted behind it: the pill itself is its button.
     fn paint_microphone(&self, ui: &Ui, listening: bool, pointed: bool, now: f64) {
         let at = self.microphone(ui.max_rect().center());
         let p = ui.painter();
-        let (fill, ink) = match (listening, pointed) {
-            (true, _) => (Color32::from_rgb(0xE5, 0x48, 0x4D), Color32::WHITE),
-            (_, true) => (Color32::from_rgb(0x3A, 0x44, 0x5A), Color32::WHITE),
-            _ => (Color32::from_rgb(0x1E, 0x24, 0x32), Color32::from_gray(225)),
-        };
         if listening {
-            let beat = (now * 4.0).sin() as f32 * 0.5 + 0.5;
-            let ring = Stroke::new(1.5, fill.gamma_multiply(0.75 - beat * 0.5));
-            p.circle_stroke(at, MICROPHONE + 1.0 + beat * 2.5, ring);
+            let ink = if pointed { Color32::WHITE } else { Color32::from_rgb(0xBF, 0xE3, 0xFF) };
+            return theme::wave(p, at, vec2(19.0, 20.0), self.level, now, ink);
         }
-        p.circle_filled(at, MICROPHONE, fill);
-        let font = theme::icon_font(12.0);
-        p.text(at, Align2::CENTER_CENTER, icon::MIC, font, ink);
+        let ink = if pointed { Color32::WHITE } else { Color32::from_gray(200) };
+        let size = if pointed { 15.5 } else { 14.0 };
+        p.text(at, Align2::CENTER_CENTER, icon::MIC, theme::icon_font(size), ink);
+        if self.waits {
+            let breath = (now * 1.6).sin() as f32 * 0.5 + 0.5;
+            let ring = Color32::from_rgb(0xBF, 0xE3, 0xFF).gamma_multiply(0.35 + 0.4 * breath);
+            p.circle_stroke(at, MICROPHONE, Stroke::new(1.2, ring));
+        }
+    }
+
+    /// Somebody said "Hey Sali": light runs out from the pill.
+    pub fn wake(&mut self, now: f64) {
+        self.trigger_ripple(now, -60.0);
+        self.half_vel[0] += 260.0;
+        self.woke_at = Some(now);
+    }
+
+    fn paint_wake(&mut self, ui: &Ui, now: f64) {
+        const TIME: f32 = 1.1;
+        let Some(at) = self.woke_at else { return };
+        let age = (now - at) as f32 / TIME;
+        if age >= 1.0 {
+            self.woke_at = None;
+            return;
+        }
+        let center = ui.max_rect().center() + Vec2::from(self.offset);
+        let colors = [(0x7C, 0xC8, 0xFF), (0xB7, 0x9C, 0xFF), (0xFF, 0xA9, 0xD6)];
+        for (i, (r, g, b)) in colors.into_iter().enumerate() {
+            let part = age * 1.35 - i as f32 * 0.16;
+            if !(0.0..1.0).contains(&part) {
+                continue;
+            }
+            let out = 1.0 - (1.0 - part).powi(3);
+            let pill = Rect::from_center_size(center, self.pill_size()).expand(out * 20.0);
+            let color = Color32::from_rgb(r, g, b).gamma_multiply((1.0 - part) * 0.9);
+            let line = Stroke::new(3.2 - 2.0 * part, color);
+            let round = pill.height() * 0.5;
+            ui.painter().rect_stroke(pill, round, line, StrokeKind::Middle);
+        }
     }
 
     pub fn is_dragging(&self) -> bool {
@@ -492,7 +528,7 @@ impl Liquid {
         };
         ease(&mut self.cursor_pull, target_pull, 16.0);
         ease(&mut self.hover, if hovered || panel_open { 1.0 } else { 0.0 }, 12.0);
-        ease(&mut self.talk, if mood.talking { 1.0 } else { 0.0 }, 14.0);
+        ease(&mut self.talk, if mood.talking || mood.listening { 1.0 } else { 0.0 }, 14.0);
         ease(&mut self.think, if mood.thinking { 1.0 } else { 0.0 }, 10.0);
         ease(&mut self.ask, if mood.asking { 1.0 } else { 0.0 }, 12.0);
         ease(&mut self.worry, mood.worry, 6.0);
@@ -534,12 +570,8 @@ impl Liquid {
         let pointed = hovered && self.hit(center, response.hover_pos()) == Hit::Microphone;
         if self.microphone {
             self.paint_microphone(ui, mood.listening, pointed, now);
-            if self.waits && !mood.listening {
-                let at = self.microphone(ui.max_rect().center()) + vec2(7.5, -7.5);
-                let (dot, edge) = (Color32::from_rgb(0xE5, 0x48, 0x4D), Color32::WHITE);
-                ui.painter().circle(at, 3.5, dot, Stroke::new(1.0, edge));
-            }
         }
+        self.paint_wake(ui, now);
 
         let hit = self.hit(center, response.interact_pointer_pos());
         let right_clicked = response.secondary_clicked();
@@ -574,6 +606,7 @@ impl Liquid {
             || mood.listening
             || mood.thinking
             || mood.asking
+            || self.woke_at.is_some()
             || springs_moving;
         ui.ctx()
             .request_repaint_after(Duration::from_millis(if lively { 16 } else { 100 }));

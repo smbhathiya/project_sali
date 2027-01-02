@@ -4,8 +4,8 @@ use super::theme::{self, icon, muted, strong};
 use crate::bridge::Bridge;
 use crate::claude::{self, Connection, Event, Running};
 use crate::tools::Approvals;
-use crate::whisper::{self, Speech, Waiting};
-use crate::voice::{self, Heard, Listening, Speaker};
+use crate::whisper::{self, Speech};
+use crate::voice::{self, Heard, Listening, Speaker, Voice};
 use eframe::egui::{
     Align, Align2, Atom, Button, Context, CornerRadius, Frame, Key, Label, Layout, Margin, OpenUrl,
     Rect, RichText, Role, ScrollArea, Sense, Spinner, Stroke, TextEdit, TextStyle, Ui, UiBuilder,
@@ -56,9 +56,13 @@ pub struct Chat {
     pub ears_ready: bool,
     /// You wanted to speak before they were there.
     pub needs_ears: bool,
-    /// Listen for "Hey Sali", from the settings. Only while you can see the pill.
+    /// Listen for "Hey Sali", from the settings. Only while you can see Sali.
     pub wake_word: bool,
-    waiting: Option<Waiting>,
+    waiting: Option<Listening>,
+    /// Somebody just said it.
+    pub woke: bool,
+    /// Claude, already started for the question that you are speaking.
+    ready: Option<claude::Ready>,
     /// When that failed, so it isn't tried all the time.
     deaf: Option<Instant>,
     /// Listen again when this answer is over, and since when it is.
@@ -124,6 +128,8 @@ impl Chat {
             needs_ears: false,
             wake_word: false,
             waiting: None,
+            woke: false,
+            ready: None,
             deaf: None,
             again: false,
             quiet: None,
@@ -162,14 +168,47 @@ impl Chat {
     fn start_listening(&mut self, ctx: &Context) {
         self.speaker.hush();
         self.trouble = None;
-        let ctx = ctx.clone();
+        let wake = ctx.clone();
+        let listening = voice::listen(self.speech, false, move || wake.request_repaint());
+        self.listen_to(listening);
+    }
+
+    fn listen_to(&mut self, listening: Listening) {
+        self.get_ready();
         self.ear = Some(Ear {
-            listening: voice::listen(self.speech, move || ctx.request_repaint()),
+            listening,
             text: self.input.clone(),
             sure: true,
             again: std::mem::take(&mut self.again),
             last: Instant::now(),
         });
+    }
+
+    /// Does now what would take time when you have finished speaking.
+    fn get_ready(&mut self) {
+        self.speaker.get_ready();
+        let session = self.session.as_deref();
+        let connected = *self.connection.lock().unwrap() == Connection::Connected;
+        if connected && !self.ready.as_ref().is_some_and(|r| r.fits(session)) {
+            self.ready = claude::prepare(session, &self.bridge, &self.helper).ok();
+        }
+    }
+
+    pub fn set_voice(&mut self, voice: Voice) {
+        self.speaker.voice = voice;
+    }
+
+    /// Lets you hear the chosen voice.
+    pub fn try_voice(&self) {
+        self.speaker.hush();
+        self.speaker.say("Hi, I'm Sali. This is how I sound.");
+    }
+
+    /// How loud you are, from 0 to 1.
+    pub fn level(&self) -> f32 {
+        let level = self.ear.as_ref().map_or(0, |e| e.listening.level.load(SeqCst));
+        // Ears are like this too: twice as loud is only one step more.
+        ((level as f32 / 60.0).max(1.0).log2() / 6.5).min(1.0)
     }
 
     /// Turns the microphone off. The words so far stay in the box.
@@ -203,7 +242,7 @@ impl Chat {
             }
             ear.last = Instant::now();
             match heard {
-                Heard::Speaking => {}
+                Heard::Speaking | Heard::Called => {}
                 Heard::Maybe(text) => {
                     ear.sure = false;
                     self.input = joined(&ear.text, &text);
@@ -272,26 +311,40 @@ impl Chat {
             if whisper::can_wait() {
                 let ctx = ctx.clone();
                 let wake = move || ctx.request_repaint();
-                self.waiting = Some(Waiting::start(self.speech, wake));
+                self.waiting = Some(voice::listen(self.speech, true, wake));
             } else {
                 self.deaf = Some(Instant::now());
             }
             return;
         };
-        match waiting.called.try_recv() {
-            Ok(Ok(rest)) => {
-                self.waiting = None;
-                if self.press_microphone(ctx) && let Some(ear) = &mut self.ear {
-                    // She may already know the question.
-                    self.spoken = !rest.is_empty();
-                    self.input.clone_from(&rest);
-                    ear.text = rest;
+        match waiting.heard.try_recv() {
+            Ok(Heard::Called) => {
+                // The microphone stays on, so you can go on speaking at once.
+                let waiting = self.waiting.take();
+                self.woke = true;
+                if self.can_talk() && let Some(listening) = waiting {
+                    self.speaker.hush();
+                    self.begin_talk();
+                    self.listen_to(listening);
                 }
             }
-            Ok(Err(_)) => (self.waiting, self.deaf) = (None, Some(Instant::now())),
+            Ok(Heard::Ended(Some(_))) => (self.waiting, self.deaf) = (None, Some(Instant::now())),
+            Ok(_) | Err(TryRecvError::Empty) => {}
             Err(TryRecvError::Disconnected) => self.waiting = None,
-            Err(TryRecvError::Empty) => {}
         }
+    }
+
+    fn can_talk(&self) -> bool {
+        *self.connection.lock().unwrap() == Connection::Connected
+    }
+
+    /// Puts what was in the box aside, for a talk through the pill.
+    fn begin_talk(&mut self) {
+        self.unsaid.clear();
+        self.trouble = None;
+        let before = std::mem::take(&mut self.input);
+        self.talk.get_or_insert_with(String::new).push_str(&before);
+        self.spoken = false;
     }
 
     /// Is the microphone on for her name?
@@ -306,7 +359,7 @@ impl Chat {
 
     /// The microphone on the pill. False when Claude isn't connected yet.
     pub fn press_microphone(&mut self, ctx: &Context) -> bool {
-        if *self.connection.lock().unwrap() != Connection::Connected {
+        if !self.can_talk() {
             return false;
         }
         if self.ear.is_none() && !self.ears_ready {
@@ -329,10 +382,7 @@ impl Chat {
             self.approvals.close();
             self.messages.push((From::Note, "Stopped".into()));
         }
-        self.unsaid.clear();
-        let before = std::mem::take(&mut self.input);
-        self.talk.get_or_insert_with(String::new).push_str(&before);
-        self.spoken = false;
+        self.begin_talk();
         self.start_listening(ctx);
         true
     }
@@ -492,16 +542,15 @@ impl Chat {
         let (tx, rx) = channel();
         let ctx = ctx.clone();
         self.approvals.open();
-        let started = claude::send(
-            &text,
-            self.session.as_deref(),
-            &self.bridge,
-            &self.helper,
-            move |event| {
+        let session = self.session.as_deref();
+        let ready = self.ready.take().filter(|r| r.fits(session));
+        let ready = ready.map_or_else(|| claude::prepare(session, &self.bridge, &self.helper), Ok);
+        let started = ready.and_then(|ready| {
+            claude::send(&text, ready, move |event| {
                 let _ = tx.send(event);
                 ctx.request_repaint();
-            },
-        );
+            })
+        });
         match started {
             Ok(running) => self.running = Some((running, rx)),
             Err(e) => {

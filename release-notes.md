@@ -14,12 +14,10 @@ Sali is a small desktop companion for Windows.
 
 ## New in this version
 
-- **Sinhala.** Choose Sinhala, English or both. Press the microphone once and Sali offers the speech files, which every PC needs for good recognition.
-- **"Hey Sali"** calls her without a click. Turn it on in Settings, under Voice.
-- **Ask for more:** reminders, volume, brightness, music, opening apps, locking or turning off the PC, and questions about your screen. Sali asks before anything serious.
-- **Tools** replaces Clean: big files, uninstall, startup apps, internet speed, clipboard history, focus timer and a weekly report.
-- **Monitor** shows the graphics card, and the temperature on PCs that share it.
-- **People:** voice messages, a picture of your screen, and the text you copied.
-- Sali tells you when the internet is gone and when it is back.
-- The girl has new poses: she waves, sits and stands in more ways, and lands on the floor when you drop her. She dozes late at night and dances after a cleaning.
-- Buttons have no needless arrows any more.
+- **A natural voice.** Sali no longer sounds like a robot. Choose one of five voices in Settings, under Voice. It works without the internet.
+- **Much faster.** Your words appear while you speak, and she starts answering sooner.
+- **"Hey Sali" works everywhere you see her:** with the pill, with the girl, and while the panel is open. You can go on speaking without waiting.
+- **You see that she woke up:** light runs out from the pill, and bars move with your voice. The microphone has no colored background any more.
+- **Start with Windows.** Sali does this from now on. Turn it off in Settings, under Companion.
+
+After the update, press the microphone once: Sali then offers the new voice (157 MB).

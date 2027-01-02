@@ -5,7 +5,7 @@ use super::chat::Talk;
 use super::glass::Glass;
 use super::notice::{WIDTH, hang};
 use super::theme::{self, icon, muted, strong};
-use eframe::egui::{Align, Context, Label, Layout, Rect, ScrollArea, Spinner, Ui, vec2};
+use eframe::egui::{Align, Context, Label, Layout, Rect, ScrollArea, Sense, Spinner, Ui, vec2};
 
 /// How long a finished answer stays, in seconds.
 const STAY: f32 = 12.0;
@@ -43,10 +43,11 @@ impl Card {
         pill: Rect,
         talk: &Talk,
         microphone: bool,
+        level: f32,
     ) -> (Option<Pressed>, bool) {
         let (at, tail) = below_or_above(pill, vec2(WIDTH, self.height), screen);
         let shown = hang(ctx, glass, "talk", at, Some(tail), &mut self.height, |ui| {
-            content(ui, talk, microphone)
+            content(ui, talk, microphone, level)
         });
         let over = matches!(talk, Talk::Answer(_, true) | Talk::Trouble(_));
         if over {
@@ -63,11 +64,11 @@ impl Card {
     }
 }
 
-fn content(ui: &mut Ui, talk: &Talk, microphone: bool) -> Option<Pressed> {
+fn content(ui: &mut Ui, talk: &Talk, microphone: bool, level: f32) -> Option<Pressed> {
     let c = theme::colors(ui);
     let mut pressed = None;
     let (picture, color, title) = match talk {
-        Talk::Listening(_) => (icon::MIC, c.danger, "I'm listening"),
+        Talk::Listening(_) => (icon::MIC, c.accent, "I'm listening"),
         Talk::Thinking(_) => (icon::CHAT, c.accent, "Let me think"),
         Talk::Answer(..) | Talk::Again(_) => (icon::CHAT, c.accent, "Sali"),
         Talk::Trouble(_) => (icon::WARNING, c.warn, "That didn't work"),
@@ -82,7 +83,11 @@ fn content(ui: &mut Ui, talk: &Talk, microphone: bool) -> Option<Pressed> {
                 pressed = Some(Pressed::Close);
             }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.label(theme::symbol(picture, 16.0).color(color));
+                if matches!(talk, Talk::Listening(_) | Talk::Again(_)) {
+                    bars(ui, level);
+                } else {
+                    ui.label(theme::symbol(picture, 16.0).color(color));
+                }
                 ui.add(Label::new(strong(title).size(15.0).color(c.ink)).truncate());
             });
         });
@@ -92,7 +97,12 @@ fn content(ui: &mut Ui, talk: &Talk, microphone: bool) -> Option<Pressed> {
             ui.label(theme::quiet("Ask me something about your PC."));
         }
         Talk::Listening(words) => {
-            ui.label(words);
+            // What you say appears while you say it.
+            ScrollArea::vertical()
+                .max_height(TALLEST)
+                .min_scrolled_height(TALLEST)
+                .stick_to_bottom(true)
+                .show(ui, |ui| ui.label(strong(words).size(16.0).color(c.ink)));
             ui.label(muted("Pause when you're done, and I'll answer."));
         }
         Talk::Thinking(question) => {
@@ -110,7 +120,7 @@ fn content(ui: &mut Ui, talk: &Talk, microphone: bool) -> Option<Pressed> {
     }
     if matches!(talk, Talk::Again(_)) {
         let text = muted("I'm still listening. Ask more, or say \"stop\".");
-        theme::icon_line(ui, icon::MIC, c.danger, text);
+        ui.label(text);
     }
     if matches!(talk, Talk::Answer(..) | Talk::Trouble(_)) {
         ui.horizontal(|ui| {
@@ -123,4 +133,12 @@ fn content(ui: &mut Ui, talk: &Talk, microphone: bool) -> Option<Pressed> {
         });
     }
     pressed
+}
+
+fn bars(ui: &mut Ui, level: f32) {
+    let (place, _) = ui.allocate_exact_size(vec2(22.0, 18.0), Sense::hover());
+    let now = ui.input(|i| i.time);
+    let color = theme::colors(ui).accent;
+    theme::wave(ui.painter(), place.center(), place.size(), level, now, color);
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
 }

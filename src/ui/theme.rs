@@ -5,7 +5,7 @@ use eframe::egui::style::ScrollStyle;
 use eframe::egui::{
     self, Align2, Button, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId,
     Frame, Label, Margin, Response, RichText, Sense, Shadow, Stroke, StrokeKind, TextStyle, Theme,
-    ThemePreference, Ui, Visuals, pos2, vec2,
+    ThemePreference, Ui, Vec2, Visuals, pos2, vec2,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -216,6 +216,22 @@ pub mod icon {
     pub const CALENDAR: char = '\u{E787}';
     pub const SEARCH: char = '\u{E721}';
     pub const PLAY: char = '\u{E768}';
+}
+
+/// Bars that move with a voice. `level` goes from 0 to 1.
+pub fn wave(painter: &egui::Painter, center: egui::Pos2, size: Vec2, level: f32, now: f64, color: Color32) {
+    const BARS: usize = 5;
+    let step = size.x / BARS as f32;
+    for i in 0..BARS {
+        let place = i as f32 - (BARS / 2) as f32;
+        let tall = [0.55, 0.85, 1.0, 0.75, 0.5][i];
+        let swing = (now * 9.0 + i as f64 * 1.9).sin() as f32 * 0.5 + 0.5;
+        // Quiet, they only breathe.
+        let part = 0.2 + 0.08 * swing + level * tall * (0.45 + 0.5 * swing);
+        let bar = vec2(step * 0.55, size.y * part.min(1.0));
+        let bar = egui::Rect::from_center_size(center + vec2(place * step, 0.0), bar);
+        painter.rect_filled(bar, bar.width() * 0.5, color);
+    }
 }
 
 pub fn icon_font(size: f32) -> FontId {

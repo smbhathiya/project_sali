@@ -135,6 +135,21 @@ impl Key {
         Some(u32::from_le_bytes(self.bytes(name)?.try_into().ok()?))
     }
 
+    pub fn set_text(&self, name: &str, text: &str) -> bool {
+        let data = wide(text);
+        // SAFETY: the text ends with zero, and its size is given in bytes.
+        unsafe {
+            let size = size_of_val(&*data) as u32;
+            let (name, data) = (wide(name), data.as_ptr().cast());
+            RegSetValueExW(self.0, name.as_ptr(), 0, REG_SZ, data, size) == 0
+        }
+    }
+
+    pub fn delete(&self, name: &str) -> bool {
+        // SAFETY: the name ends with zero.
+        unsafe { RegDeleteValueW(self.0, wide(name).as_ptr()) == 0 }
+    }
+
     pub fn set_bytes(&self, name: &str, data: &[u8]) -> bool {
         // SAFETY: the pointer and the size belong together.
         unsafe {

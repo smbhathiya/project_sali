@@ -94,7 +94,8 @@ Press the microphone in the Claude tab and speak. The words appear in the box, s
 them before you press **Send**. Sali reads the answer aloud when you asked by voice. To hear every
 answer, turn on **Read every answer aloud** in Settings.
 
-The pill has a microphone too. Press it and ask: when you pause, Sali sends the question herself.
+The pill has a microphone too. Press it and ask: your words appear below it while you speak, and
+when you pause, Sali sends the question herself.
 Her answer appears below the pill while she reads it aloud. Press the microphone again to send
 sooner, or to ask something else. After an answer she listens for the next question for a few
 seconds, so you can go on without pressing it. Say "stop" or "thank you" to end. You can turn this
@@ -106,22 +107,37 @@ Say what you need, for example "remind me to call Nimal at half past three", "tu
 "open Chrome" or "what does this error on my screen mean".
 
 **The speech files.** The first time you press the microphone, Sali asks to download the speech
-recognition for the language you choose: English (190 MB), Sinhala, or both (about 450 MB). It is
+recognition for the language you choose: English (190 MB), Sinhala, or both (about 450 MB), and the
+natural voice (157 MB). The recognition is
 [whisper.cpp](https://github.com/ggml-org/whisper.cpp) with its *small* model for English, and
 [a small model trained for Sinhala](https://huggingface.co/ceylonailabs/whisper-small-sinhala-ggml)
 by Ceylon AI Labs (Apache 2.0). With **Both**, Sali notices which one you speak. Each file is checked
 before it is used. All of it runs on your PC: Sali gives it the sound straight from memory and
 saves none of it. Each PC needs its own download.
 
-Windows has no Sinhala voice, so a Sinhala answer is shown but not spoken. Without the files, Sali
+The models stay loaded in a second `sali.exe` while you talk, so nothing has to start first. It ends
+after 3 minutes without work, and its memory is free again.
+
+**Her voice.** [Supertonic 3](https://huggingface.co/Supertone/supertonic-3) (OpenRAIL-M) speaks on
+your PC through [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) (Apache 2.0). Choose one of five
+voices in Settings, under Voice, or go back to the voice of Windows. Neither speaks Sinhala, so a
+Sinhala answer is shown but not spoken.
+
+Without the files, Sali
 uses the recognition that comes with Windows, which is much weaker and knows no Sinhala.
 
 **Hey Sali.** Turn this on in Settings, under Voice, and say "Hey Sali, what time is it?" while you see
-the pill. The microphone is then on all the time, and a red dot on its button says so. The sound
-stays on this PC and is forgotten at once. It needs the English files.
+the pill or the girl. Light runs out from the pill, or the girl waves, and you can go on speaking at
+once. The microphone is then on all the time, and a thin ring around it says so. The sound stays on
+this PC and is forgotten at once. It needs the English files, and keeps them in memory.
 
 Otherwise the microphone turns off when you press **Done** or **Send**, close the panel, or say
 nothing for 12 seconds. Claude gets the text you send, like any other message.
+
+## Start with Windows
+
+An installed Sali adds herself to the apps that start with Windows, once. Turn it off in Settings,
+under Companion, or in the Task Manager, and it stays off.
 
 ## The tools
 

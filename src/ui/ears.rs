@@ -20,6 +20,8 @@ struct Getting {
 
 pub struct Ears {
     speech: Speech,
+    /// You want the natural voice.
+    natural: bool,
     /// How much is missing for `speech`. Unknown until it is looked up.
     missing: Option<u64>,
     getting: Option<Getting>,
@@ -37,6 +39,7 @@ impl Default for Ears {
     fn default() -> Self {
         Self {
             speech: Speech::default(),
+            natural: true,
             missing: None,
             getting: None,
             removing: false,
@@ -52,9 +55,9 @@ impl Ears {
     fn get(&mut self) {
         let done = Arc::new(AtomicU64::new(0));
         let (tx, answer) = channel();
-        let (shared, speech) = (done.clone(), self.speech);
+        let (shared, speech, natural) = (done.clone(), self.speech, self.natural);
         std::thread::spawn(move || {
-            let _ = tx.send(whisper::install(speech, &shared).map_err(|e| e.to_string()));
+            let _ = tx.send(whisper::install(speech, natural, &shared).map_err(|e| e.to_string()));
         });
         self.problem = None;
         let size = self.missing.unwrap_or(0).max(1);
@@ -62,7 +65,7 @@ impl Ears {
     }
 
     /// Can you speak now? Otherwise Sali first has to ask.
-    pub fn are_ready(&mut self, speech: Speech) -> bool {
+    pub fn are_ready(&mut self, speech: Speech, natural: bool) -> bool {
         if let Some(getting) = &self.getting {
             match getting.answer.try_recv() {
                 Err(TryRecvError::Empty) => {}
@@ -72,10 +75,10 @@ impl Ears {
                 }
             }
         }
-        if self.speech != speech {
-            (self.speech, self.missing) = (speech, None);
+        if (self.speech, self.natural) != (speech, natural) {
+            (self.speech, self.natural, self.missing) = (speech, natural, None);
         }
-        let missing = *self.missing.get_or_insert_with(|| whisper::missing(speech));
+        let missing = *self.missing.get_or_insert_with(|| whisper::missing(speech, natural));
         self.windows || (missing == 0 && self.getting.is_none())
     }
 
@@ -111,20 +114,27 @@ impl Ears {
                 self.asking = false;
             }
         } else {
-            theme::heading(ui, icon::MIC, "Let me understand you properly");
+            let only_voice = whisper::missing(self.speech, false) == 0;
+            let title = if only_voice { "I have a new, natural voice" } else { "Let me understand you properly" };
+            theme::heading(ui, icon::MIC, title);
             let languages = match self.speech {
                 Speech::Both => "English and Sinhala",
                 Speech::English => "English",
                 Speech::Sinhala => "Sinhala",
             };
-            ui.label(muted(format!(
-                "I need one download to understand {languages}. After that your voice never leaves this PC. You can choose the language in Settings, under Voice.",
-            )));
+            let voice = if self.natural { " and to speak with a natural voice" } else { "" };
+            ui.label(muted(if only_voice {
+                "It needs one download, and then works without the internet.".into()
+            } else {
+                format!("I need one download to understand {languages}{voice}. After that your voice never leaves this PC. You can change this in Settings, under Voice.")
+            }));
             self.offer(ui);
             if theme::subtle_button(ui, icon::MIC, "Not now, use Windows").clicked() {
                 (self.windows, self.asking) = (true, false);
             }
-            ui.label(muted("Windows knows no Sinhala and gets many words wrong."));
+            if !only_voice {
+                ui.label(muted("Windows knows no Sinhala and gets many words wrong."));
+            }
         }
     }
 
@@ -143,7 +153,7 @@ impl Ears {
         let Some(getting) = &self.getting else { return };
         let done = getting.done.load(SeqCst);
         ui.label(strong(if done < getting.size {
-            "Learning to understand you…"
+            "Getting the speech files…"
         } else {
             "Trying it…"
         }));
@@ -167,7 +177,7 @@ impl Ears {
         }
         if self.missing != Some(0) {
             ui.label(muted(
-                "One download teaches Sali to understand this well. Your voice stays on this PC.",
+                "Sali needs a download for this. Your voice stays on this PC.",
             ));
             return self.offer(ui);
         }

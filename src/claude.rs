@@ -9,6 +9,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const CREATE_NEW_CONSOLE: u32 = 0x10;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -145,15 +146,33 @@ impl Drop for Running {
     }
 }
 
-/// Send one message. `on_event` runs on a background thread and always ends with `Done`.
-/// `helper` is the sali.exe that the CLI starts to reach Sali's tools.
-pub fn send(
-    prompt: &str,
-    session: Option<&str>,
-    bridge: &Bridge,
-    helper: &Path,
-    on_event: impl Fn(Event) + Send + 'static,
-) -> anyhow::Result<Running> {
+/// Claude, started and waiting for a question. Starting takes time, so this happens while you
+/// are still speaking.
+pub struct Ready {
+    child: Option<Child>,
+    session: Option<String>,
+    since: Instant,
+}
+
+impl Ready {
+    /// Also, it was told the time when it started.
+    pub fn fits(&self, session: Option<&str>) -> bool {
+        self.session.as_deref() == session && self.since.elapsed() < Duration::from_secs(120)
+    }
+}
+
+impl Drop for Ready {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+/// Starts Claude without a question yet. `helper` is the sali.exe that the CLI starts to reach
+/// Sali's tools.
+pub fn prepare(session: Option<&str>, bridge: &Bridge, helper: &Path) -> anyhow::Result<Ready> {
     let claude = find().ok_or_else(|| anyhow::anyhow!("The Claude CLI is not installed."))?;
     let folder =
         PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("ProjectSali");
@@ -171,6 +190,8 @@ pub fn send(
     command
         .args(["-p", "--output-format", "stream-json", "--verbose"])
         .arg("--include-partial-messages")
+        // So it waits for the question for as long as needed.
+        .args(["--input-format", "stream-json"])
         // No built-in tools, no personal settings, hooks or other servers: only Sali's tools.
         .args([
             "--tools",
@@ -193,11 +214,26 @@ pub fn send(
     if let Some(id) = session {
         command.args(["--resume", id]);
     }
-    let mut child = command.spawn()?;
+    Ok(Ready {
+        child: Some(command.spawn()?),
+        session: session.map(Into::into),
+        since: Instant::now(),
+    })
+}
+
+/// Send one message. `on_event` runs on a background thread and always ends with `Done`.
+pub fn send(
+    prompt: &str,
+    mut ready: Ready,
+    on_event: impl Fn(Event) + Send + 'static,
+) -> anyhow::Result<Running> {
+    let mut child = ready.child.take().ok_or_else(|| anyhow::anyhow!("Claude isn't ready."))?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
     let stdout = child.stdout.take().expect("stdout is piped");
     let mut stderr = child.stderr.take().expect("stderr is piped");
-    let prompt = prompt.to_string();
+    let content = json!([{"type": "text", "text": prompt}]);
+    let message = json!({"type": "user", "message": {"role": "user", "content": content}});
+    let prompt = format!("{message}\n");
     std::thread::spawn(move || stdin.write_all(prompt.as_bytes()));
     let errors = std::thread::spawn(move || {
         let mut text = Vec::new();
@@ -278,7 +314,6 @@ mod tests {
     use super::*;
     use crate::{bridge, monitor::Monitor, tools::Tools};
     use std::sync::mpsc::channel;
-    use std::time::Duration;
 
     #[test]
     fn a_failed_installer_is_noticed() {
@@ -296,6 +331,36 @@ mod tests {
     fn live_install() {
         assert_eq!(check(), Connection::NotInstalled);
         assert_eq!(install(), Connection::SignedOut);
+    }
+
+    /// Shows how much sooner the answer begins when Claude was started before.
+    #[test]
+    #[ignore = "needs a signed-in Claude CLI"]
+    fn live_starting_early_saves_time() {
+        let tools = Tools {
+            monitor: Monitor::start(),
+            approvals: Default::default(),
+            jobs: Default::default(),
+            act: Default::default(),
+            wake: Arc::new(|| {}),
+        };
+        let bridge = bridge::start(tools).unwrap();
+        let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/sali.exe");
+        for early in [0, 4, 0, 4] {
+            let began = Instant::now();
+            let ready = prepare(None, &bridge, &helper).unwrap();
+            std::thread::sleep(Duration::from_secs(early));
+            let began = if early > 0 { Instant::now() } else { began };
+            let (tx, rx) = channel();
+            let _running = send("Say hello in three words.", ready, move |e| drop(tx.send(e))).unwrap();
+            loop {
+                match rx.recv_timeout(Duration::from_secs(60)).unwrap() {
+                    Event::Text(text) => break println!("{early} s early: {:?} {text}", began.elapsed()),
+                    Event::Done(why) => panic!("{why:?}"),
+                    _ => {}
+                }
+            }
+        }
     }
 
     #[test]
@@ -338,7 +403,7 @@ mod tests {
         let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/sali.exe");
         let ask = |prompt: &str, session: Option<&str>| {
             let (tx, rx) = channel();
-            let _running = send(prompt, session, &bridge, &helper, move |e| {
+            let _running = send(prompt, prepare(session, &bridge, &helper).unwrap(), move |e| {
                 tx.send(e).unwrap()
             })
             .unwrap();
@@ -415,7 +480,7 @@ mod tests {
         let ask = |prompt: &str| {
             let (tx, rx) = channel();
             let wake = move |e| tx.send(e).unwrap();
-            let _running = send(prompt, None, &bridge, &helper, wake).unwrap();
+            let _running = send(prompt, prepare(None, &bridge, &helper).unwrap(), wake).unwrap();
             while !matches!(rx.recv_timeout(Duration::from_secs(60)).unwrap(), Event::Done(_)) {}
             let all: Vec<String> = done.try_iter().collect();
             println!("{prompt} -> {all:?}");

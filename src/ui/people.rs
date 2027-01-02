@@ -85,6 +85,10 @@ impl People {
     }
 
     /// Stops the microphone without sending anything.
+    pub fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
     pub fn stop_recording(&mut self) {
         self.recording = None;
     }
