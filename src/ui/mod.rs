@@ -218,6 +218,9 @@ pub struct App {
     tab: Tab,
     panel: bool,
     panel_new: bool,
+    /// Whether the update stands first in the settings. Chosen when they open, so that it doesn't
+    /// jump while you look at it.
+    update_first: Option<bool>,
     /// Watches for clicks outside while the panel is open.
     outside: Option<Outside>,
     /// When such a click last closed the panel.
@@ -393,6 +396,7 @@ impl App {
             tab: Tab::Monitor,
             panel,
             panel_new: panel,
+            update_first: None,
             outside: None,
             left_at: None,
             panel_at: None,
@@ -963,6 +967,7 @@ impl App {
             return self.people.welcome(ui);
         }
         if self.tab != Tab::Settings {
+            self.update_first = None;
             self.update.banner(ui);
         }
         match self.tab {
@@ -1005,7 +1010,8 @@ impl App {
 
     fn settings(&mut self, ui: &mut Ui) {
         theme::says(ui, "Make it yours.");
-        if self.update.waiting() {
+        let update_first = *self.update_first.get_or_insert(self.update.waiting());
+        if update_first {
             self.update.settings(ui);
             ui.add_space(4.0);
         }
@@ -1107,7 +1113,7 @@ impl App {
             });
         }
         ui.add_space(4.0);
-        if !self.update.waiting() {
+        if !update_first {
             self.update.settings(ui);
         }
     }
@@ -1288,6 +1294,7 @@ impl eframe::App for App {
             self.panel(&ctx, anchor);
         } else {
             self.panel_new = true;
+            self.update_first = None;
         }
         self.point_out_messages(ui, now);
         self.show_waiting(ui);
