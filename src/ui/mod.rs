@@ -1055,7 +1055,7 @@ impl App {
                 ui.checkbox(&mut alerts.aloud, "Read every answer aloud");
                 if self.chat.can_listen() {
                     ui.checkbox(&mut alerts.keep_listening, "Keep listening after an answer");
-                    ui.checkbox(&mut alerts.wake_word, "Come when I say \"Hey Sali\"");
+                    ui.checkbox(&mut alerts.wake_word, format!("Come when I say \"Hey {}\"", self.mode.name()));
                     if alerts.wake_word {
                         ui.label(theme::muted(if crate::whisper::can_wait() {
                             "The microphone then stays on while you see Sali. Nothing is saved or sent to others, but it uses some power and memory."

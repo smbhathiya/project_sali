@@ -58,7 +58,7 @@ pub struct Chat {
     pub ears_ready: bool,
     /// You wanted to speak before they were there.
     pub needs_ears: bool,
-    /// Listen for "Hey Sali", from the settings. Only while you can see Sali.
+    /// Listen for "Hey" and her name, from the settings. Only while you can see Sali.
     pub wake_word: bool,
     waiting: Option<Listening>,
     /// Somebody just said it.
@@ -172,7 +172,7 @@ impl Chat {
         self.speaker.hush();
         self.trouble = None;
         let wake = ctx.clone();
-        let listening = voice::listen(self.speech, false, move || wake.request_repaint());
+        let listening = voice::listen(self.speech, None, move || wake.request_repaint());
         self.listen_to(listening);
     }
 
@@ -206,6 +206,8 @@ impl Chat {
             self.name = name;
             // The Claude that waits already knows the other name.
             self.ready = None;
+            // And so do the ears that wait.
+            self.waiting = None;
         }
     }
 
@@ -310,7 +312,7 @@ impl Chat {
         }
     }
 
-    /// Waits for "Hey Sali" while nothing else needs the microphone or the speakers.
+    /// Waits for "Hey" and her name while nothing else needs the microphone or the speakers.
     fn wait_for_name(&mut self, ctx: &Context) {
         let busy = self.ear.is_some() || self.talk.is_some() || self.thinking() || self.speaker.busy();
         let tired = self.deaf.is_some_and(|t| t.elapsed() < Duration::from_secs(30));
@@ -322,7 +324,7 @@ impl Chat {
             if whisper::can_wait() {
                 let ctx = ctx.clone();
                 let wake = move || ctx.request_repaint();
-                self.waiting = Some(voice::listen(self.speech, true, wake));
+                self.waiting = Some(voice::listen(self.speech, Some(self.name), wake));
             } else {
                 self.deaf = Some(Instant::now());
             }

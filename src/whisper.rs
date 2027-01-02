@@ -105,7 +105,7 @@ pub const RATE: usize = 16000;
 const FRAME: usize = 480;
 /// Names that Whisper would otherwise mistake for other words. Only names: from noise, Whisper
 /// likes to make up what it finds here.
-const NAMES: &str = "Sali, Claude, Chrome, Edge, Firefox, Brave, Spotify, Windows.";
+const NAMES: &str = "Sali, Molly, Nova, Claude, Chrome, Edge, Firefox, Brave, Spotify, Windows.";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn folder() -> Result<PathBuf> {
@@ -180,7 +180,7 @@ fn install_in(folder: &Path, speech: Speech, natural: bool, done: &AtomicU64) ->
             }
             m => {
                 let speech = if m == ENGLISH.mark { Speech::English } else { Speech::Sinhala };
-                ask(folder, speech, None, false, &vec![0; RATE])?;
+                ask(folder, speech, None, Care::Full, &vec![0; RATE])?;
             }
         }
         std::fs::write(folder.join(part.mark), "1").context("The speech files can't be saved")?;
@@ -241,21 +241,24 @@ pub struct Words {
     pub certain: f32,
 }
 
-/// Somebody said "Hey Sali".
-struct Call {
-    /// The whole sentence, if it is complete.
-    sentence: Option<Vec<i16>>,
-    /// Its words, if they are clear enough already.
-    words: Option<(Mark, Words, usize)>,
+/// How carefully Whisper listens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Care {
+    /// These words count.
+    Full,
+    /// Words to show while you still speak. They come much sooner.
+    Quick,
+    /// Only the first words, to find her name. Also a guess counts.
+    Name,
 }
 
 /// Asks the helper for the words in the sound. `known` says the language if that was found out
-/// before. With `name`, also a guess counts. Without sound, the helper only gets ready.
-fn ask(folder: &Path, speech: Speech, known: Option<bool>, name: bool, sound: &[i16]) -> Result<Words> {
+/// before. Without sound, the helper only gets ready.
+fn ask(folder: &Path, speech: Speech, known: Option<bool>, care: Care, sound: &[i16]) -> Result<Words> {
     let mut work = Vec::with_capacity(3 + sound.len() * 2);
     work.push(speech as u8);
     work.push(known.map_or(0, |sinhala| 1 + sinhala as u8));
-    work.push(name as u8);
+    work.push(care as u8);
     work.extend(sound.iter().flat_map(|s| s.to_le_bytes()));
     Ok(serde_json::from_slice(&EARS.ask(folder, &work)?)?)
 }
@@ -263,7 +266,15 @@ fn ask(folder: &Path, speech: Speech, known: Option<bool>, name: bool, sound: &[
 /// Loads the models before you have said anything.
 fn get_ready(folder: &Path, speech: Speech) {
     let folder = folder.to_path_buf();
-    std::thread::spawn(move || ask(&folder, speech, None, false, &[]));
+    std::thread::spawn(move || {
+        // One after the other, so the first words don't wait for both.
+        for (one, other) in [(Speech::English, Speech::Sinhala), (Speech::Sinhala, Speech::English)] {
+            if speech != other {
+                let _ = ask(&folder, one, None, Care::Full, &[]);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    });
 }
 
 /// The beginning of `whisper_full_params`, as in whisper.cpp b5907. What comes after it keeps
@@ -314,8 +325,11 @@ struct Whisper {
     open: unsafe extern "C" fn(*const c_char, *const c_void) -> Context_,
     settings: unsafe extern "C" fn(i32) -> *mut Settings,
     full: unsafe extern "C" fn(Context_, *const Settings, *const f32, i32) -> i32,
-    to_mel: unsafe extern "C" fn(Context_, *const f32, i32, i32) -> i32,
-    detect: unsafe extern "C" fn(Context_, i32, i32, *mut f32) -> i32,
+    decode: unsafe extern "C" fn(Context_, *const i32, i32, i32, i32) -> i32,
+    logits: unsafe extern "C" fn(Context_) -> *const f32,
+    start_token: unsafe extern "C" fn(Context_) -> i32,
+    language_token: unsafe extern "C" fn(Context_, i32) -> i32,
+    last_language: unsafe extern "C" fn() -> i32,
     language: unsafe extern "C" fn(i32) -> *const c_char,
     segments: unsafe extern "C" fn(Context_) -> i32,
     text: unsafe extern "C" fn(Context_, i32) -> *const c_char,
@@ -340,8 +354,11 @@ impl Whisper {
                 open: w.get("whisper_init_from_file_with_params")?,
                 settings: w.get("whisper_full_default_params_by_ref")?,
                 full: w.get("whisper_full")?,
-                to_mel: w.get("whisper_pcm_to_mel")?,
-                detect: w.get("whisper_lang_auto_detect")?,
+                decode: w.get("whisper_decode")?,
+                logits: w.get("whisper_get_logits")?,
+                start_token: w.get("whisper_token_sot")?,
+                language_token: w.get("whisper_token_lang")?,
+                last_language: w.get("whisper_lang_max_id")?,
                 language: w.get("whisper_lang_str")?,
                 segments: w.get("whisper_full_n_segments")?,
                 text: w.get("whisper_full_get_segment_text")?,
@@ -373,7 +390,7 @@ impl Model {
     }
 
     pub fn answer(&mut self, work: &[u8]) -> Result<Vec<u8>> {
-        let (Some(&[speech, known, name]), Some(sound)) = (work.first_chunk(), work.get(3..)) else {
+        let (Some(&[speech, known, care]), Some(sound)) = (work.first_chunk(), work.get(3..)) else {
             bail!("There is no sound");
         };
         let speech = match speech {
@@ -381,6 +398,7 @@ impl Model {
             1 => Speech::English,
             _ => Speech::Sinhala,
         };
+        let care = [Care::Full, Care::Quick, Care::Name][care.min(2) as usize];
         let known = [None, Some(false), Some(true)][known.min(2) as usize];
         let sound: Vec<f32> = sound
             .chunks_exact(2)
@@ -395,7 +413,7 @@ impl Model {
             }
             Words::default()
         } else {
-            self.recognise(speech, known, name != 0, &sound)?
+            self.recognise(speech, known, care, &sound)?
         };
         Ok(serde_json::to_vec(&words)?)
     }
@@ -412,35 +430,35 @@ impl Model {
             // SAFETY: the name ends with zero, and the settings are the library's own.
             let model = unsafe { (w.open)(file.as_ptr(), (w.context_settings)()) };
             ensure!(!model.is_null(), "Whisper doesn't run on this PC");
-            // The first work sets how much of the sound the language detection looks at later.
-            // Without it, that always takes as long as 30 seconds of sound.
-            write(w, model, if sinhala { "si" } else { "en" }, false, &vec![0.0; RATE])?;
             *place = Some(model);
         }
         Ok((w, place.context("Whisper isn't loaded")?))
     }
 
-    fn recognise(&mut self, speech: Speech, known: Option<bool>, name: bool, sound: &[f32]) -> Result<Words> {
-        let sinhala = match speech {
-            Speech::English => false,
-            Speech::Sinhala => true,
-            Speech::Both => match known {
-                Some(sinhala) => sinhala,
-                None => {
-                    let (w, model) = self.model(false)?;
-                    detect(w, model, sound)? != "en"
+    fn recognise(&mut self, speech: Speech, known: Option<bool>, care: Care, sound: &[f32]) -> Result<Words> {
+        let maybe_english = speech != Speech::Sinhala && known != Some(true);
+        if maybe_english || speech == Speech::English {
+            let (w, model) = self.model(false)?;
+            let (mut text, mut certain) = write(w, model, "en", care, care != Care::Full, sound)?;
+            if speech == Speech::English || known.is_some() || is_english(w, model)? {
+                // A small window is right nearly always. If not, it shows.
+                if care == Care::Full && (certain < 0.7 || repeats(&text)) {
+                    (text, certain) = write(w, model, "en", care, true, sound)?;
                 }
-            },
-        };
-        let (w, model) = self.model(sinhala)?;
-        if !sinhala {
-            let (text, certain) = write(w, model, "en", true, sound)?;
-            let text = if certain < if name { 0.3 } else { 0.6 } { String::new() } else { text };
-            return Ok(Words { text, sinhala, certain });
+                let unclear = match care {
+                    Care::Full => certain < 0.6,
+                    Care::Quick => certain < 0.6 || repeats(&text),
+                    Care::Name => certain < 0.3,
+                };
+                let text = if unclear { String::new() } else { text };
+                return Ok(Words { text, sinhala: false, certain });
+            }
         }
+        let sinhala = true;
+        let (w, model) = self.model(sinhala)?;
         let (mut all, mut least) = (String::new(), 1.0f32);
         for piece in short_pieces(sound) {
-            let (text, certain) = write(w, model, "si", false, piece)?;
+            let (text, certain) = write(w, model, "si", care, true, piece)?;
             if certain < 0.6 || text.is_empty() {
                 continue;
             }
@@ -454,23 +472,33 @@ impl Model {
     }
 }
 
-fn detect(w: &Whisper, model: Context_, sound: &[f32]) -> Result<String> {
-    // The beginning says enough.
-    let sound = &sound[..sound.len().min(8 * RATE)];
-    // SAFETY: the sound lives until the calls return. Names of languages live forever.
+/// The language of what was just written. Whisper still knows the sound, so this asks it only for
+/// one more word: the name of the language. Its own function would listen to everything again.
+fn is_english(w: &Whisper, model: Context_) -> Result<bool> {
+    // SAFETY: the model has just listened to something. There is a value for every token, and
+    // the tokens of the languages are among them. Names of languages live forever.
     unsafe {
-        let done = (w.to_mel)(model, sound.as_ptr(), sound.len() as i32, threads(8));
-        ensure!(done == 0, "Whisper failed");
-        let language = (w.detect)(model, 0, threads(8), std::ptr::null_mut());
-        ensure!(language >= 0, "Whisper failed");
-        let name = (w.language)(language);
+        let start = (w.start_token)(model);
+        ensure!((w.decode)(model, &start, 1, 0, threads(8)) == 0, "Whisper failed");
+        let values = (w.logits)(model);
+        ensure!(!values.is_null(), "Whisper failed");
+        let value = |n: &i32| *values.add((w.language_token)(model, *n) as usize);
+        let best = (0..=(w.last_language)()).max_by(|a, b| value(a).total_cmp(&value(b)));
+        let name = (w.language)(best.context("Whisper was unclear")?);
         ensure!(!name.is_null(), "Whisper was unclear");
-        Ok(CStr::from_ptr(name).to_string_lossy().into())
+        Ok(CStr::from_ptr(name) == c"en")
     }
 }
 
-/// Gives the words, and how certain Whisper is, from 0 to 1.
-fn write(w: &Whisper, model: Context_, language: &str, names: bool, sound: &[f32]) -> Result<(String, f32)> {
+/// With a small window, Whisper sometimes writes the same words again and again.
+fn repeats(text: &str) -> bool {
+    let words: Vec<_> = text.split_whitespace().collect();
+    words.windows(2).any(|a| words.windows(2).filter(|b| a == *b).count() > 2)
+}
+
+/// Gives the words, and how certain Whisper is, from 0 to 1. `wide` takes longer and is safer.
+fn write(w: &Whisper, model: Context_, language: &str, care: Care, wide: bool, sound: &[f32]) -> Result<(String, f32)> {
+    let names = language == "en";
     let (language, names_text) = (CString::new(language)?, CString::new(NAMES)?);
     // SAFETY: everything lives until the calls return, and every number is in its range.
     unsafe {
@@ -484,14 +512,23 @@ fn write(w: &Whisper, model: Context_, language: &str, names: bool, sound: &[f32
         s.no_timestamps = true;
         s.print = [false; 4];
         // Whisper looks at 30 seconds, in 1500 steps. Fewer steps are faster.
-        s.audio_ctx = (sound.len() * 50 / RATE + 128).clamp(512, 1500) as i32;
+        let (more, least) = match (care, wide) {
+            (Care::Full, true) => (128, 512),
+            (Care::Full, false) => (128, 256),
+            _ if !names => (128, 256),
+            _ => (96, 160),
+        };
+        s.audio_ctx = (sound.len() * 50 / RATE + more).clamp(least, 1500) as i32;
         s.language = language.as_ptr();
         s.detect_language = false;
         s.suppress_noises = true;
         // One try is enough. More of them took up to 20 seconds when a word was cut off.
         (s.best_of, s.temperature_step) = (1, 0.0);
         // Nobody says more than this. Otherwise it may repeat a word again and again.
-        s.max_tokens = (sound.len() * 30 / RATE + 16).min(220) as i32;
+        s.max_tokens = match care {
+            Care::Name => 12,
+            _ => (sound.len() * 30 / RATE + 16).min(220) as i32,
+        };
         s.prompt = if names { names_text.as_ptr() } else { std::ptr::null() };
         let done = (w.full)(model, settings, sound.as_ptr(), sound.len() as i32);
         (s.language, s.prompt) = (std::ptr::null(), std::ptr::null());
@@ -542,7 +579,12 @@ fn short_pieces(mut samples: &[f32]) -> Vec<&[f32]> {
 fn has_pitch(sound: &[i16]) -> bool {
     let s: Vec<f32> = sound.iter().map(|&v| v as f32).collect();
     let mean = s.iter().sum::<f32>() / s.len().max(1) as f32;
-    let s: Vec<f32> = s.iter().map(|v| v - mean).collect();
+    // The pitch is in the low tones. Hiss and the sharp sounds of some voices would hide it.
+    const SMOOTH: usize = 12;
+    if s.len() < RATE / 80 + SMOOTH {
+        return false;
+    }
+    let s: Vec<f32> = s.windows(SMOOTH).map(|w| w.iter().sum::<f32>() / SMOOTH as f32 - mean).collect();
     // From 400 down to 80 vibrations in a second.
     (RATE / 400..=RATE / 80).any(|lag| {
         let (a, b) = (&s[lag..], &s[..s.len() - lag]);
@@ -755,10 +797,12 @@ pub struct Order<'a> {
     pub finish: &'a AtomicBool,
     /// How loud it is now.
     pub level: &'a AtomicU32,
+    /// Nothing counts before somebody says "Hey" and this name.
+    pub name: Option<&'static str>,
 }
 
-/// Listens to the microphone until `stop`. With `name`, nothing counts before "Hey Sali".
-pub fn listen(order: Order, number: u32, name: bool, tell: impl Fn(Heard) + Sync) -> Result<()> {
+/// Listens to the microphone until `stop`.
+pub fn listen(order: Order, number: u32, tell: impl Fn(Heard) + Sync) -> Result<()> {
     get_ready(order.folder, order.speech);
     let mut microphone = Microphone::open(number)?;
     let mut next = move || {
@@ -767,8 +811,8 @@ pub fn listen(order: Order, number: u32, name: bool, tell: impl Fn(Heard) + Sync
     };
     let mut cutter = Cutter::default();
     let mut first = None;
-    if name {
-        let Some(called) = wait_for_name(&order, &mut cutter, &mut next)? else {
+    if let Some(name) = order.name {
+        let Some(called) = wait_for_name(&order, name, &mut cutter, &mut next)? else {
             return Ok(());
         };
         tell(Heard::Called);
@@ -784,24 +828,64 @@ fn is_hello(word: &str) -> bool {
     .contains(&word)
 }
 
-/// Her name, in all the ways that Whisper writes it: Sali, Sally, Saalee, Solly, Sari.
-fn is_name(word: &str) -> bool {
-    if ["සාලි", "සලි", "සැලි", "සාලී", "සැලී", "siri"].contains(&word) {
+/// How Whisper may write a name.
+struct Sounds {
+    whole: &'static [&'static str],
+    first: &'static [char],
+    middle: &'static [char],
+    end: &'static [&'static str],
+    not: &'static [&'static str],
+}
+
+const EE: &[&str] = &["i", "y", "ie", "ey", "ee", "ea", "ih"];
+/// Sali, Sally, Saalee, Solly, Sari.
+const SALI: Sounds = Sounds {
+    whole: &["සාලි", "සලි", "සැලි", "සාලී", "සැලී", "siri"],
+    first: &['s', 'z'],
+    middle: &['l', 'r'],
+    end: EE,
+    not: &["sorry"],
+};
+/// Molly, Mollie, Moly, Maulee. Not Mary, because that is another name.
+const MOLLY: Sounds = Sounds {
+    whole: &["මොලි", "මොලී", "මෝලි", "මොල්ලි", "මොල්ලී", "මාලි"],
+    first: &['m'],
+    middle: &['l'],
+    end: EE,
+    not: &[],
+};
+/// Nova, Novah, Nowa, Nover.
+const NOVA: Sounds = Sounds {
+    whole: &["නෝවා", "නොවා", "නෝව", "නොව"],
+    first: &['n'],
+    middle: &['v', 'w'],
+    end: &["a", "ah", "er", "ar", "or"],
+    not: &["never"],
+};
+
+/// Her name, in all the ways that Whisper writes it.
+fn is_name(word: &str, name: &str) -> bool {
+    let s = match name {
+        "Molly" => MOLLY,
+        "Nova" => NOVA,
+        _ => SALI,
+    };
+    if s.whole.contains(&word) {
         return true;
     }
-    let rest = word.trim_start_matches(['s', 'z']);
+    let rest = word.trim_start_matches(s.first);
     let first = word.len() - rest.len();
     let vowels = rest.trim_start_matches(['a', 'o', 'u', 'e', 'h']);
-    let middle = vowels.trim_start_matches(['l', 'r']);
+    let middle = vowels.trim_start_matches(s.middle);
     (1..=2).contains(&first)
         && (1..=3).contains(&(rest.len() - vowels.len()))
         && (1..=3).contains(&(vowels.len() - middle.len()))
-        && ["i", "y", "ie", "ey", "ee", "ea", "ih"].contains(&middle)
-        && word != "sorry"
+        && s.end.contains(&middle)
+        && !s.not.contains(&word)
 }
 
-/// What follows "Hey Sali". None if nobody called her.
-fn called(text: &str) -> Option<String> {
+/// What follows "Hey" and her name. None if nobody called her.
+fn called(text: &str, name: &str) -> Option<String> {
     let words: Vec<_> = text.split_whitespace().collect();
     let bare: Vec<String> = words
         .iter()
@@ -809,17 +893,17 @@ fn called(text: &str) -> Option<String> {
         .collect();
     let after = |n: usize| Some(words[n..].join(" "));
     for at in 0..words.len().min(3) {
-        let next = bare.get(at + 1).is_some_and(|w| is_name(w));
+        let next = bare.get(at + 1).is_some_and(|w| is_name(w, name));
         if is_hello(&bare[at]) && next {
             return after(at + 2);
         }
-        let joined = ["hey", "hei", "hay", "hi"].iter().find_map(|h| bare[at].strip_prefix(h));
-        if joined.is_some_and(is_name) {
+        let joined = ["hey", "hei", "hay", "hi", "he"].iter().filter_map(|h| bare[at].strip_prefix(h));
+        if joined.into_iter().any(|w| is_name(w, name)) {
             return after(at + 1);
         }
     }
     // Only the name, and nothing else.
-    (bare.len() == 1 && is_name(&bare[0])).then(String::new)
+    (bare.len() == 1 && is_name(&bare[0], name)).then(String::new)
 }
 
 /// Can Sali listen for her name? It is an English name, so this needs the English model.
@@ -827,23 +911,31 @@ pub fn can_wait() -> bool {
     folder().is_ok_and(|f| missing_in(&f, Speech::English) == 0)
 }
 
-/// Waits until somebody says "Hey Sali". Gives the sentence if it is already complete. The sound
-/// of everything else is forgotten at once.
+/// Somebody said her name.
+struct Call {
+    /// The whole sentence, if it is complete.
+    sentence: Option<Vec<i16>>,
+}
+
+/// Waits until somebody says "Hey" and her name. The sound of everything else is forgotten at
+/// once.
 fn wait_for_name(
     order: &Order,
+    name: &str,
     cutter: &mut Cutter,
     next: &mut impl FnMut() -> Result<Option<Vec<i16>>>,
 ) -> Result<Option<Call>> {
     // The name comes first, so a long sentence needs no more than these looks at its beginning.
-    const LOOKS: [usize; 2] = [RATE * 3 / 2, RATE * 5 / 2];
+    // The moment before the first sound is part of it.
+    const LOOKS: [usize; 4] = [RATE * 11 / 10, RATE * 3 / 2, RATE * 2, RATE * 5 / 2];
+    /// A pause this short may be the one after her name.
+    const SHORT: usize = 4;
     let mut looked: Option<Mark> = None;
     let mut looks = 0;
-    // Sinhala after her name makes the English model unsure, and then both models listen again.
-    let is_called = |sound: &[i16], mark: Mark| -> Result<Option<Option<(Mark, Words, usize)>>> {
+    let is_called = |sound: &[i16]| -> Result<bool> {
         let start = &sound[..sound.len().min(3 * RATE)];
-        let words = ask(order.folder, Speech::English, None, true, start)?;
-        let clear = start.len() == sound.len() && words.certain > 0.7 && order.speech != Speech::Sinhala;
-        Ok(called(&words.text).map(|_| clear.then_some((mark, words, sound.len()))))
+        let words = ask(order.folder, Speech::English, None, Care::Name, start)?;
+        Ok(called(&words.text, name).is_some())
     };
     while !order.stop.load(SeqCst) {
         EARS.keep();
@@ -854,22 +946,19 @@ fn wait_for_name(
                 let seen = looked.is_some_and(|(n, at)| n + 1 == cutter.number && at == cutter.spoken);
                 let long = looks >= LOOKS.len();
                 (looked, looks) = (None, 0);
-                let mark = (cutter.number - 1, cutter.spoken);
-                if !seen && !long && let Some(words) = is_called(&sentence, mark)? {
-                    return Ok(Some(Call { sentence: Some(sentence), words }));
+                if !seen && !long && is_called(&sentence)? {
+                    return Ok(Some(Call { sentence: Some(sentence) }));
                 }
             }
             if !cutter.hears_voice() || looked == Some(cutter.mark()) {
                 continue;
             }
             let long = LOOKS.get(looks).is_some_and(|&n| cutter.sound.len() >= n);
-            if long || (cutter.quiet == EARLY && looks < LOOKS.len()) {
+            if long || (cutter.quiet == SHORT && looks < LOOKS.len()) {
                 looks += long as usize;
                 looked = Some(cutter.mark());
-                if let Some(words) = is_called(&cutter.sound, cutter.mark())? {
-                    // While you still speak, more is coming.
-                    let words = words.filter(|_| cutter.quiet >= EARLY);
-                    return Ok(Some(Call { sentence: None, words }));
+                if is_called(&cutter.sound)? {
+                    return Ok(Some(Call { sentence: None }));
                 }
             }
         }
@@ -879,10 +968,15 @@ fn wait_for_name(
 
 /// After this many quiet frames the sentence may be over, so its words are already looked up.
 const EARLY: usize = 7;
+/// Your first words appear after this much sound, and then there are more each time.
+const FIRST: usize = RATE * 7 / 10;
+const MORE: usize = RATE * 3 / 10;
 
 enum Job {
-    /// The sentence so far.
+    /// The sentence so far, while you speak.
     Early(Vec<i16>, Mark),
+    /// The sentence, if this pause is its end.
+    Pause(Vec<i16>, Mark),
     Whole(Vec<i16>, Mark),
 }
 
@@ -895,43 +989,46 @@ fn follow(
     tell: impl Fn(Heard) + Sync,
     mut next: impl FnMut() -> Result<Option<Vec<i16>>>,
 ) -> Result<()> {
-    let Order { folder, speech, stop, finish, level } = order;
-    let (waiting, slow) = (AtomicUsize::new(0), AtomicBool::new(false));
+    let Order { folder, speech, stop, finish, level, name } = order;
+    // How long the last quick look took, in milliseconds.
+    let (waiting, took) = (AtomicUsize::new(0), AtomicU64::new(0));
     // The name is only in the sentence that was being said.
     let named = first.is_some().then_some(match &first {
         Some(Call { sentence: Some(_), .. }) => cutter.number - 1,
         _ => cutter.number,
     });
-    let (first, known) = first.map_or((None, None), |f| (f.sentence, f.words));
-    let seen = known.as_ref().map(|k| k.0);
+    let first = first.and_then(|f| f.sentence);
     std::thread::scope(|threads| {
         let (tx, rx): (_, Receiver<Job>) = channel();
-        let (waiting, slow, tell) = (&waiting, &slow, &tell);
+        let (waiting, took, tell) = (&waiting, &took, &tell);
         let worker = threads.spawn(move || -> Result<()> {
-            let mut early: Option<(Mark, Words, usize)> = known;
+            let mut early: Option<(Mark, Words, usize, Care)> = None;
             for job in rx {
                 if stop.load(SeqCst) {
                     break;
                 }
-                let (sound, mark, whole) = match job {
-                    Job::Early(sound, mark) => (sound, mark, false),
-                    Job::Whole(sound, mark) => (sound, mark, true),
+                let (sound, mark, care, whole) = match job {
+                    Job::Early(sound, mark) => (sound, mark, Care::Quick, false),
+                    Job::Pause(sound, mark) => (sound, mark, Care::Full, false),
+                    Job::Whole(sound, mark) => (sound, mark, Care::Full, true),
                 };
                 let before = early.take().filter(|(m, ..)| m.0 == mark.0);
                 let words = match before {
                     // Only silence came after it.
-                    Some((m, words, _)) if m == mark => words,
+                    Some((m, words, _, before)) if m == mark && before == care => words,
                     before => {
                         // The language doesn't change inside a sentence.
                         let known = before.filter(|b| b.2 > RATE * 3 / 2 && b.1.certain > 0.7).map(|b| b.1.sinhala);
                         let began = Instant::now();
-                        let words = ask(folder, speech, known, false, &sound)?;
-                        slow.store(began.elapsed() > Duration::from_millis(1500), SeqCst);
+                        let words = ask(folder, speech, known, care, &sound)?;
+                        if care == Care::Quick {
+                            took.store(began.elapsed().as_millis() as u64, SeqCst);
+                        }
                         words
                     }
                 };
                 let text = match named {
-                    Some(n) if n == mark.0 => without_name(&words),
+                    Some(n) if n == mark.0 => without_name(&words, name.unwrap_or_default()),
                     _ => words.text.clone(),
                 };
                 let more = waiting.fetch_sub(1, SeqCst) > 1;
@@ -939,7 +1036,7 @@ fn follow(
                     break;
                 }
                 if !whole {
-                    early = Some((mark, words, sound.len()));
+                    early = Some((mark, words, sound.len(), care));
                     if !text.is_empty() {
                         tell(Heard::Maybe(text));
                     }
@@ -961,7 +1058,7 @@ fn follow(
         if let Some(sentence) = first {
             send(Job::Whole(sentence, (cutter.number - 1, cutter.spoken)));
         }
-        let (mut early, mut length) = (seen, 0);
+        let (mut early, mut paused, mut length) = (None, None, 0);
         while !stop.load(SeqCst) && !finish.load(SeqCst) && !worker.is_finished() {
             let sound = match next() {
                 Ok(Some(sound)) => sound,
@@ -979,11 +1076,17 @@ fn follow(
             if cutter.hears_voice() {
                 tell(Heard::Speaking);
                 // Words while you speak, if this PC is fast enough, and before the pause is over.
-                let grown = cutter.sound.len() > length + RATE && !slow.load(SeqCst);
-                let pause = cutter.quiet >= EARLY;
+                // A slower PC gets as much rest as work, and so still shows words now and then.
+                let took = took.load(SeqCst) as usize;
+                let wait = if length == 0 { FIRST } else { MORE.max(2 * took * RATE / 1000) };
+                let grown = cutter.sound.len() > length + wait && took < 1500;
+                let mark = Some(cutter.mark());
                 let idle = waiting.load(SeqCst) == 0;
-                if idle && (grown || pause) && early != Some(cutter.mark()) {
-                    (early, length) = (Some(cutter.mark()), cutter.sound.len());
+                if idle && cutter.quiet >= EARLY && paused != mark {
+                    (paused, length) = (mark, cutter.sound.len());
+                    send(Job::Pause(cutter.sound.clone(), cutter.mark()));
+                } else if idle && grown && cutter.quiet < EARLY && early != mark {
+                    (early, length) = (mark, cutter.sound.len());
                     send(Job::Early(cutter.sound.clone(), cutter.mark()));
                 }
             }
@@ -1000,9 +1103,9 @@ fn follow(
     })
 }
 
-/// The question after "Hey Sali".
-fn without_name(words: &Words) -> String {
-    called(&words.text).unwrap_or_else(|| {
+/// The question after "Hey" and her name.
+fn without_name(words: &Words, name: &str) -> String {
+    called(&words.text, name).unwrap_or_else(|| {
         // In Sinhala letters her name may look different: it is then the first two words.
         let skip = if words.sinhala { 2 } else { 0 };
         let rest: Vec<_> = words.text.split_whitespace().skip(skip).collect();
@@ -1079,6 +1182,16 @@ mod tests {
     }
 
     #[test]
+    fn hears_a_voice_through_hiss() {
+        // As loud as the voice.
+        let hiss = noise(1.0, |_| 3000.0);
+        let both: Vec<i16> = voice(1.0).iter().zip(&hiss).map(|(v, h)| v / 2 + h / 2).collect();
+        let found = |s: &[i16]| s.chunks_exact(FRAME * 2).filter(|c| has_pitch(c)).count();
+        assert!(found(&both) > 12, "{}", found(&both));
+        assert!(found(&hiss) < 3, "{}", found(&hiss));
+    }
+
+    #[test]
     fn noises_are_no_sentence() {
         let quiet = || noise(1.5, |_| 40.0);
         let knocks = noise(2.0, |t| 20000.0 * (-(t * 2.0).fract() * 18.0).exp());
@@ -1112,7 +1225,7 @@ mod tests {
             ("Sali!", ""),
             ("හේ සාලි වෙලාව කීයද", "වෙලාව කීයද"),
         ] {
-            assert_eq!(called(text).as_deref(), Some(rest), "{text}");
+            assert_eq!(called(text, "Sali").as_deref(), Some(rest), "{text}");
         }
         for other in [
             "Sally went home.",
@@ -1124,14 +1237,40 @@ mod tests {
             "",
             "Hey",
         ] {
-            assert_eq!(called(other), None, "{other}");
+            assert_eq!(called(other, "Sali"), None, "{other}");
         }
         let sinhala = Words { text: "හේ සෑලියේ වෙලාව කීයද".into(), sinhala: true, certain: 1.0 };
-        assert_eq!(without_name(&sinhala), "වෙලාව කීයද");
+        assert_eq!(without_name(&sinhala, "Sali"), "වෙලාව කීයද");
+    }
+
+    #[test]
+    fn each_character_has_her_own_name() {
+        for (text, name) in [
+            ("Hey Sally, stop.", "Sali"),
+            ("Hey Molly, stop.", "Molly"),
+            ("Hi, Mollie! Stop.", "Molly"),
+            ("Hey Nova, stop.", "Nova"),
+            ("Henova. Stop.", "Nova"),
+            ("හේ නෝවා stop", "Nova"),
+        ] {
+            for who in ["Sali", "Molly", "Nova"] {
+                assert_eq!(called(text, who).is_some(), who == name, "{text} {who}");
+            }
+        }
+        for other in ["Hey Mary", "Hey Polly", "Hey, never mind", "Hey Noah", "He moved over", "Hey, no"] {
+            assert!(["Molly", "Nova"].iter().all(|n| called(other, n).is_none()), "{other}");
+        }
+    }
+
+    #[test]
+    fn notices_repeated_words() {
+        assert!(repeats("Hey Nova, Hey Nova, Hey Nova, Hey"));
+        assert!(!repeats("Close Chrome, and then close Chrome again."));
+        assert!(!repeats(""));
     }
 
     /// Listens to a recording as if it came from the microphone, `speed` times as fast.
-    fn hear(file: &Path, name: bool, speed: u32) -> (Vec<(u128, Heard)>, Duration) {
+    fn hear(file: &Path, name: Option<&'static str>, speed: u32) -> (Vec<(u128, Heard)>, Duration) {
         let folder = PathBuf::from(std::env::var_os("SALI_WHISPER").unwrap());
         let mut sound = noise(0.5, |_| 20.0);
         sound.extend(read_wav(file));
@@ -1139,7 +1278,7 @@ mod tests {
         sound.extend(noise(2.5, |_| 20.0));
         let mut pieces = sound.chunks(480).map(<[i16]>::to_vec);
         let (stop, finish, level) = Default::default();
-        let order = Order { folder: &folder, speech: Speech::Both, stop: &stop, finish: &finish, level: &level };
+        let order = Order { folder: &folder, speech: Speech::Both, stop: &stop, finish: &finish, level: &level, name };
         let heard = std::sync::Mutex::new(vec![]);
         let began = Instant::now();
         let tell = |h| heard.lock().unwrap().push((began.elapsed().as_millis(), h));
@@ -1152,13 +1291,12 @@ mod tests {
         };
         let mut cutter = Cutter::default();
         let mut first = None;
-        if name {
-            match wait_for_name(&order, &mut cutter, &mut next).unwrap() {
+        if let Some(name) = name {
+            match wait_for_name(&order, name, &mut cutter, &mut next).unwrap() {
                 Some(called) => first = Some(called),
                 None => return (vec![], Duration::ZERO),
             }
             tell(Heard::Called);
-            println!("words at once: {:?}", first.as_ref().unwrap().words);
         }
         follow(order, cutter, first, tell, next).unwrap();
         let mut heard = heard.into_inner().unwrap();
@@ -1174,19 +1312,22 @@ mod tests {
     }
 
     /// Needs SALI_WHISPER with the speech files, SALI_SOUNDS with recordings, and SALI_EXE.
-    /// Recordings that call her start with "yes".
+    /// Recordings that call somebody start with the name.
     #[test]
     #[ignore = "needs Whisper and recordings"]
     fn live_hears_her_name() {
         let (mut right, mut wrong) = (0, vec![]);
-        for file in sounds() {
-            let name = file.file_stem().unwrap().to_string_lossy().to_string();
-            let (heard, end) = hear(&file, true, 1);
-            println!("{name}: ended at {} ms {heard:?}", end.as_millis());
-            if heard.is_empty() == name.starts_with("yes") {
-                wrong.push(name);
-            } else {
-                right += 1;
+        let only = std::env::var("SALI_NAME").unwrap_or_default();
+        for who in ["Sali", "Molly", "Nova"].into_iter().filter(|w| only.is_empty() || *w == only) {
+            for file in sounds() {
+                let name = file.file_stem().unwrap().to_string_lossy().to_string();
+                let (heard, end) = hear(&file, Some(who), 1);
+                println!("{who} {name}: ended at {} ms {heard:?}", end.as_millis());
+                if heard.is_empty() == name.starts_with(&who.to_lowercase()) {
+                    wrong.push(format!("{who} {name}"));
+                } else {
+                    right += 1;
+                }
             }
         }
         println!("{right} right, wrong: {wrong:?}");
@@ -1256,7 +1397,7 @@ mod tests {
     #[ignore = "needs Whisper and recordings"]
     fn live_whisper_understands_recordings() {
         for file in sounds() {
-            let (heard, end) = hear(&file, false, 1);
+            let (heard, end) = hear(&file, None, 1);
             println!("{:?}: ended at {} ms {heard:?}", file.file_name().unwrap(), end.as_millis());
         }
     }

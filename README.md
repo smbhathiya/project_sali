@@ -56,7 +56,7 @@ while chat is on.
 
 **Settings** also shows a picture of each companion to choose from: Nova (the pill),
 Sali or Molly. Molly has one picture so far, so she always stands. You can switch between Light, Dark
-and Same as Windows there too. Whoever you choose, call with "Hey Sali".
+and Same as Windows there too. Each one comes to her own name: "Hey Nova", "Hey Sali" or "Hey Molly".
 
 While a girl is on the screen, **Her size** in Settings makes her smaller or bigger, from 60% to
 160%. Her feet stay where they are.
@@ -133,7 +133,8 @@ Sinhala answer is shown but not spoken.
 Without the files, Sali
 uses the recognition that comes with Windows, which is much weaker and knows no Sinhala.
 
-**Hey Sali.** Turn this on in Settings, under Voice, and say "Hey Sali, what time is it?" while you see
+**Hey Sali, Hey Molly, Hey Nova.** Turn this on in Settings, under Voice, and say the name of the one
+you chose, such as "Hey Nova, what time is it?", while you see
 the pill or the girl. Light runs out from the pill, or the girl waves, and you can go on speaking at
 once. The microphone is then on all the time, and a thin ring around it says so. The sound stays on
 this PC and is forgotten at once. It needs the English files, and keeps them in memory.

@@ -195,7 +195,7 @@ pub struct Liquid {
     passthrough: bool,
     /// Show the microphone. The PC has one.
     pub microphone: bool,
-    /// The microphone is on for "Hey Sali", and a thin ring says so.
+    /// The microphone is on for "Hey Nova", and a thin ring says so.
     pub waits: bool,
     /// How loud you are, from 0 to 1.
     pub level: f32,
@@ -303,7 +303,7 @@ impl Liquid {
         }
     }
 
-    /// Somebody said "Hey Sali": light runs out from the pill.
+    /// Somebody said "Hey Nova": light runs out from the pill.
     pub fn wake(&mut self, now: f64) {
         self.trigger_ripple(now, -60.0);
         self.half_vel[0] += 260.0;

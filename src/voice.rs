@@ -48,7 +48,7 @@ pub fn make<T: Interface>(class: &GUID) -> windows::core::Result<T> {
 
 #[derive(Debug, PartialEq)]
 pub enum Heard {
-    /// Somebody said "Hey Sali".
+    /// Somebody said "Hey" and her name.
     Called,
     /// Somebody is speaking. The words come later.
     Speaking,
@@ -103,8 +103,8 @@ pub fn pretend() -> (Sender<Heard>, Listening) {
     (tx, listening)
 }
 
-/// Starts listening to the microphone. With `name`, it first waits for "Hey Sali".
-pub fn listen(speech: Speech, name: bool, wake: impl Fn() + Send + Sync + 'static) -> Listening {
+/// Starts listening to the microphone. With `name`, it first waits for "Hey" and that name.
+pub fn listen(speech: Speech, name: Option<&'static str>, wake: impl Fn() + Send + Sync + 'static) -> Listening {
     let (tx, heard) = channel();
     let stop = Arc::new(AtomicBool::new(false));
     let until = stop.clone();
@@ -128,10 +128,11 @@ pub fn listen(speech: Speech, name: bool, wake: impl Fn() + Send + Sync + 'stati
                     stop: &until,
                     finish: &finished,
                     level: &loud,
+                    name,
                 };
-                whisper::listen(order, m.number, name, tell)
+                whisper::listen(order, m.number, tell)
             }),
-            None if name => Err(anyhow::anyhow!("The speech files are missing")),
+            None if name.is_some() => Err(anyhow::anyhow!("The speech files are missing")),
             None => source().and_then(|from| recognise(from, &until, tell)),
         };
         tell(Heard::Ended(result.err().map(|e| e.to_string())));
@@ -530,7 +531,7 @@ mod tests {
         if microphone::find().is_some() {
             return;
         }
-        let ear = listen(Speech::Both, false, || {});
+        let ear = listen(Speech::Both, None, || {});
         let heard = ear.heard.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(matches!(heard, Heard::Ended(Some(why)) if why.contains("microphone")));
     }
