@@ -352,6 +352,7 @@ impl App {
                 sound: true,
                 aloud: false,
                 keep_listening: true,
+                speech: Default::default(),
             },
         }
     }
@@ -377,7 +378,7 @@ impl App {
         let area = screen(ctx, win.map_or(Pos2::ZERO, |w| w.center()));
         let liquid = self.shown && self.mode == AvatarMode::Liquid;
         let docked = self.panel && self.panel_at.is_none();
-        let taken = liquid && (docked || self.chat.talk().is_some());
+        let taken = liquid && (docked || self.ears.asking || self.chat.talk().is_some());
         if taken && due.is_empty() {
             // The place below the pill is taken. News waits until it is free.
             self.notices.hold();
@@ -444,11 +445,19 @@ impl App {
 
     /// Shows a talk through the pill below it.
     fn show_talk(&mut self, ctx: &Context, win: Option<Rect>) {
+        if let (Some(pill), true) = (self.free_pill(win), self.ears.asking) {
+            let area = screen(ctx, pill.center());
+            let (at, tail) = below_or_above(pill, vec2(notice::WIDTH, self.ears.height), area);
+            if self.ears.card(ctx, &self.glass, at, tail) {
+                self.clean_frames = self.clean_frames.max(4);
+            }
+            return;
+        }
         let (Some(pill), Some(talk)) = (self.free_pill(win), self.chat.talk()) else {
             return;
         };
         let area = screen(ctx, pill.center());
-        let (pressed, reshaped) = self.talk.show(ctx, &self.glass, area, pill, &talk, self.chat.can_listen(), &mut self.ears);
+        let (pressed, reshaped) = self.talk.show(ctx, &self.glass, area, pill, &talk, self.chat.can_listen());
         if reshaped {
             self.clean_frames = self.clean_frames.max(4);
         }
@@ -714,9 +723,7 @@ impl App {
         }
         match self.tab {
             Tab::Claude => {
-                if self.chat.listening() || self.ears.getting() {
-                    self.ears.offer(ui);
-                }
+                self.ears.ask(ui);
                 self.chat.show(ui)
             }
             Tab::People => self.people.show(ui),
@@ -806,7 +813,7 @@ impl App {
                 } else {
                     self.microphone = None;
                 }
-                self.ears.show(ui);
+                self.ears.show(ui, &mut alerts.speech);
                 notes.set_alerts(alerts);
             });
         }
@@ -857,6 +864,11 @@ impl eframe::App for App {
         let alerts = self.alerts();
         self.chat.aloud = alerts.aloud;
         self.chat.keep_listening = alerts.keep_listening;
+        self.chat.speech = alerts.speech;
+        self.chat.ears_ready = self.ears.are_ready(alerts.speech);
+        if std::mem::take(&mut self.chat.needs_ears) {
+            self.ears.asking = true;
+        }
         // The microphone is only on while you can see that it is.
         let pill = self.shown && self.mode == AvatarMode::Liquid;
         if self.panel || !pill {

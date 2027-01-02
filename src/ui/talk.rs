@@ -2,7 +2,6 @@
 
 use super::below_or_above;
 use super::chat::Talk;
-use super::ears::Ears;
 use super::glass::Glass;
 use super::notice::{WIDTH, hang};
 use super::theme::{self, icon, muted, strong};
@@ -44,14 +43,13 @@ impl Card {
         pill: Rect,
         talk: &Talk,
         microphone: bool,
-        ears: &mut Ears,
     ) -> (Option<Pressed>, bool) {
         let (at, tail) = below_or_above(pill, vec2(WIDTH, self.height), screen);
         let shown = hang(ctx, glass, "talk", at, Some(tail), &mut self.height, |ui| {
-            content(ui, talk, microphone, ears)
+            content(ui, talk, microphone)
         });
         let over = matches!(talk, Talk::Answer(_, true) | Talk::Trouble(_));
-        if over && !ears.getting() {
+        if over {
             self.left -= shown.alone;
         } else {
             self.left = STAY;
@@ -65,7 +63,7 @@ impl Card {
     }
 }
 
-fn content(ui: &mut Ui, talk: &Talk, microphone: bool, ears: &mut Ears) -> Option<Pressed> {
+fn content(ui: &mut Ui, talk: &Talk, microphone: bool) -> Option<Pressed> {
     let c = theme::colors(ui);
     let mut pressed = None;
     let (picture, color, title) = match talk {
@@ -123,10 +121,6 @@ fn content(ui: &mut Ui, talk: &Talk, microphone: bool, ears: &mut Ears) -> Optio
                 pressed = Some(Pressed::OpenChat);
             }
         });
-    }
-    if microphone {
-        ui.add_space(4.0);
-        ears.offer(ui);
     }
     pressed
 }

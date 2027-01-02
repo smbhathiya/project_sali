@@ -2,6 +2,7 @@
 
 use crate::clock::DAY;
 use crate::vault;
+use crate::whisper::Speech;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -71,6 +72,8 @@ pub struct Alerts {
     /// After a spoken question, listen for the next one.
     #[serde(default = "yes")]
     pub keep_listening: bool,
+    #[serde(default)]
+    pub speech: Speech,
 }
 
 fn yes() -> bool {
@@ -105,6 +108,7 @@ impl Notes {
                     sound: true,
                     aloud: false,
                     keep_listening: true,
+                    speech: Speech::default(),
                 },
             },
         };

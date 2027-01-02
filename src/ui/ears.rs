@@ -1,125 +1,193 @@
-//! Whisper in the settings: get it, see that it is on, or remove it.
+//! What Sali needs to understand you: get it, choose your language, or remove it.
 
+use super::Tail;
+use super::glass::Glass;
+use super::notice::hang;
 use super::theme::{self, icon, muted, strong};
 use crate::format::bytes;
-use crate::whisper;
-use eframe::egui::{ProgressBar, Ui};
+use crate::whisper::{self, Speech};
+use eframe::egui::{Context, Pos2, ProgressBar, Ui};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::Duration;
 
-#[derive(Default)]
-enum State {
-    #[default]
-    Unknown,
-    Missing,
-    Getting(Arc<AtomicU64>, Receiver<Result<(), String>>),
-    Ready,
-    /// You pressed Remove, and haven't confirmed it yet.
-    Removing,
+struct Getting {
+    done: Arc<AtomicU64>,
+    size: u64,
+    answer: Receiver<Result<(), String>>,
 }
 
-#[derive(Default)]
 pub struct Ears {
-    state: State,
+    speech: Speech,
+    /// How much is missing for `speech`. Unknown until it is looked up.
+    missing: Option<u64>,
+    getting: Option<Getting>,
+    /// You pressed Remove, and haven't confirmed it yet.
+    removing: bool,
     problem: Option<String>,
+    /// You wanted to speak, so the question is on the screen.
+    pub asking: bool,
+    /// Until Sali starts again, the recognition of Windows is good enough for you.
+    windows: bool,
+    pub height: f32,
+}
+
+impl Default for Ears {
+    fn default() -> Self {
+        Self {
+            speech: Speech::default(),
+            missing: None,
+            getting: None,
+            removing: false,
+            problem: None,
+            asking: false,
+            windows: false,
+            height: 190.0,
+        }
+    }
 }
 
 impl Ears {
     fn get(&mut self) {
         let done = Arc::new(AtomicU64::new(0));
-        let (tx, rx) = channel();
-        let shared = done.clone();
+        let (tx, answer) = channel();
+        let (shared, speech) = (done.clone(), self.speech);
         std::thread::spawn(move || {
-            let _ = tx.send(whisper::install(&shared).map_err(|e| e.to_string()));
+            let _ = tx.send(whisper::install(speech, &shared).map_err(|e| e.to_string()));
         });
         self.problem = None;
-        self.state = State::Getting(done, rx);
+        let size = self.missing.unwrap_or(0).max(1);
+        self.getting = Some(Getting { done, size, answer });
     }
 
-    fn poll(&mut self) {
-        if let State::Getting(_, answer) = &self.state {
-            match answer.try_recv() {
-                Ok(Ok(())) => self.state = State::Ready,
-                Ok(Err(why)) => (self.problem, self.state) = (Some(why), State::Missing),
-                Err(TryRecvError::Disconnected) => self.state = State::Unknown,
+    /// Can you speak now? Otherwise Sali first has to ask.
+    pub fn are_ready(&mut self, speech: Speech) -> bool {
+        if let Some(getting) = &self.getting {
+            match getting.answer.try_recv() {
                 Err(TryRecvError::Empty) => {}
+                answer => {
+                    self.problem = answer.ok().and_then(Result::err);
+                    (self.getting, self.missing) = (None, None);
+                }
             }
         }
-        if let State::Unknown = self.state {
-            let ready = whisper::ready().is_some();
-            self.state = if ready { State::Ready } else { State::Missing };
+        if self.speech != speech {
+            (self.speech, self.missing) = (speech, None);
+        }
+        let missing = *self.missing.get_or_insert_with(|| whisper::missing(speech));
+        self.windows || (missing == 0 && self.getting.is_none())
+    }
+
+    /// The question below the pill. True if the window changed.
+    pub fn card(&mut self, ctx: &Context, glass: &Glass, at: Pos2, tail: Tail) -> bool {
+        let mut height = self.height;
+        let shown = hang(ctx, glass, "ears", at, Some(tail), &mut height, |ui| {
+            self.question(ui)
+        });
+        self.height = height;
+        shown.reshaped
+    }
+
+    /// The question in the panel.
+    pub fn ask(&mut self, ui: &mut Ui) {
+        if self.asking {
+            theme::card(ui, |ui| self.question(ui));
+            ui.add_space(6.0);
         }
     }
 
-    pub fn getting(&self) -> bool {
-        matches!(self.state, State::Getting(..))
-    }
-
-    /// Offers Whisper where you talk, until you have it.
-    pub fn offer(&mut self, ui: &mut Ui) {
-        self.poll();
-        if !matches!(self.state, State::Ready | State::Removing) {
-            self.content(ui);
+    fn question(&mut self, ui: &mut Ui) {
+        let c = theme::colors(ui);
+        if self.getting.is_some() {
+            self.progress(ui);
+            if theme::subtle_button(ui, icon::CLOSE, "Hide").clicked() {
+                self.asking = false;
+            }
+        } else if self.missing == Some(0) {
+            theme::icon_line(ui, icon::CHECK, c.good, strong("Now I understand you well"));
+            ui.label(muted("Press the microphone and talk to me."));
+            if theme::filled(ui, icon::CHECK, "OK", true).clicked() {
+                self.asking = false;
+            }
+        } else {
+            theme::heading(ui, icon::MIC, "Let me understand you properly");
+            let languages = match self.speech {
+                Speech::Both => "English and Sinhala",
+                Speech::English => "English",
+                Speech::Sinhala => "Sinhala",
+            };
+            ui.label(muted(format!(
+                "I need one download to understand {languages}. After that your voice never leaves this PC. You can choose the language in Settings, under Voice.",
+            )));
+            self.offer(ui);
+            if theme::subtle_button(ui, icon::MIC, "Not now, use Windows").clicked() {
+                (self.windows, self.asking) = (true, false);
+            }
+            ui.label(muted("Windows knows no Sinhala and gets many words wrong."));
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui) {
-        self.poll();
-        self.content(ui);
-    }
-
-    fn content(&mut self, ui: &mut Ui) {
+    fn offer(&mut self, ui: &mut Ui) {
         let c = theme::colors(ui);
         if let Some(why) = &self.problem {
             theme::icon_line(ui, icon::WARNING, c.warn, strong(format!("{why}.")));
         }
-        match &self.state {
-            State::Unknown => {}
-            State::Missing => {
-                ui.label(muted(
-                    "Do I get words wrong? With Whisper I understand English much better. It runs on this PC too.",
-                ));
-                let label = format!("Get Whisper ({})", bytes(whisper::SIZE));
-                if theme::filled(ui, icon::DOWNLOAD, &label, true).clicked() {
-                    self.get();
+        let label = format!("Download ({})", bytes(self.missing.unwrap_or(0)));
+        if theme::filled(ui, icon::DOWNLOAD, &label, true).clicked() {
+            self.get();
+        }
+    }
+
+    fn progress(&mut self, ui: &mut Ui) {
+        let Some(getting) = &self.getting else { return };
+        let done = getting.done.load(SeqCst);
+        ui.label(strong(if done < getting.size {
+            "Learning to understand you…"
+        } else {
+            "Trying it…"
+        }));
+        let part = done as f32 / getting.size as f32;
+        let bar = ProgressBar::new(part).desired_height(6.0);
+        ui.add(bar.fill(theme::colors(ui).accent));
+        ui.label(muted(format!("{} of {}", bytes(done), bytes(getting.size))));
+        ui.ctx().request_repaint_after(Duration::from_millis(200));
+    }
+
+    /// In the settings.
+    pub fn show(&mut self, ui: &mut Ui, speech: &mut Speech) {
+        let c = theme::colors(ui);
+        ui.label(strong("I speak"));
+        if self.getting.is_some() {
+            return self.progress(ui);
+        }
+        if let Some(new) = theme::choices(ui, *speech, &Speech::ALL) {
+            *speech = new;
+            self.removing = false;
+        }
+        if self.missing != Some(0) {
+            ui.label(muted(
+                "One download teaches Sali to understand this well. Your voice stays on this PC.",
+            ));
+            return self.offer(ui);
+        }
+        let text = match self.speech {
+            Speech::Both => "I find out myself which language you speak",
+            _ => "I understand you well, and answer sooner",
+        };
+        theme::icon_line(ui, icon::CHECK, c.good, muted(text));
+        if self.removing {
+            let detail = "Sali then needs the download again before you can talk to her.";
+            match theme::sure(ui, "Remove speech files?", detail, "Remove") {
+                Some(true) => {
+                    self.problem = whisper::remove().err().map(|e| e.to_string());
+                    (self.missing, self.removing) = (None, false);
                 }
+                Some(false) => self.removing = false,
+                None => {}
             }
-            State::Getting(done, _) => {
-                let done = done.load(SeqCst);
-                ui.label(strong(if done < whisper::SIZE {
-                    "Getting Whisper…"
-                } else {
-                    "Trying it…"
-                }));
-                let part = done as f32 / whisper::SIZE as f32;
-                ui.add(ProgressBar::new(part).desired_height(6.0).fill(c.accent));
-                ui.label(muted(format!(
-                    "{} of {}",
-                    bytes(done),
-                    bytes(whisper::SIZE)
-                )));
-                ui.ctx().request_repaint_after(Duration::from_millis(200));
-            }
-            State::Ready => {
-                theme::icon_line(ui, icon::CHECK, c.good, strong("Whisper listens to you"));
-                if theme::subtle_button(ui, icon::DELETE, "Remove Whisper").clicked() {
-                    self.state = State::Removing;
-                }
-            }
-            State::Removing => {
-                let detail =
-                    "Sali then uses the speech recognition of Windows. You can get Whisper again.";
-                match theme::sure(ui, "Remove Whisper?", detail, "Remove") {
-                    Some(true) => {
-                        self.problem = whisper::remove().err().map(|e| e.to_string());
-                        self.state = State::Unknown;
-                    }
-                    Some(false) => self.state = State::Ready,
-                    None => {}
-                }
-            }
+        } else if theme::subtle_button(ui, icon::DELETE, "Remove speech files").clicked() {
+            self.removing = true;
         }
     }
 }

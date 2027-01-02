@@ -340,7 +340,16 @@ pub fn bold() -> FontFamily {
 pub fn install(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let dir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
-    let fallback = fonts.families[&FontFamily::Proportional].clone();
+    // Sinhala letters, among others. Windows 11 has one file, Windows 10 another.
+    let sinhala = ["Nirmala.ttc", "Nirmala.ttf"];
+    let found = sinhala.into_iter().find_map(|f| std::fs::read(format!("{dir}\\Fonts\\{f}")).ok());
+    let mut fallback = fonts.families[&FontFamily::Proportional].clone();
+    if let Some(data) = found {
+        fonts
+            .font_data
+            .insert("sinhala".into(), Arc::new(FontData::from_owned(data)));
+        fallback.push("sinhala".into());
+    }
     for (family, file) in [
         (FontFamily::Proportional, "segoeui.ttf"),
         (bold(), "seguisb.ttf"),

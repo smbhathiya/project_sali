@@ -4,6 +4,7 @@ use super::theme::{self, icon, muted, strong};
 use crate::bridge::Bridge;
 use crate::claude::{self, Connection, Event, Running};
 use crate::tools::Approvals;
+use crate::whisper::Speech;
 use crate::voice::{self, Heard, Listening, Speaker};
 use eframe::egui::{
     Align, Align2, Atom, Button, Context, CornerRadius, Frame, Key, Label, Layout, Margin, OpenUrl,
@@ -49,6 +50,11 @@ pub struct Chat {
     pub aloud: bool,
     /// Listen for the next question after answering a spoken one, from the settings.
     pub keep_listening: bool,
+    pub speech: Speech,
+    /// False while the files to understand you well are missing.
+    pub ears_ready: bool,
+    /// You wanted to speak before they were there.
+    pub needs_ears: bool,
     /// Listen again when this answer is over, and since when it is.
     again: bool,
     quiet: Option<Instant>,
@@ -107,6 +113,9 @@ impl Chat {
             microphone: crate::microphone::watch(move || plugged.request_repaint()),
             aloud: false,
             keep_listening: true,
+            speech: Speech::default(),
+            ears_ready: true,
+            needs_ears: false,
             again: false,
             quiet: None,
             answer_aloud: false,
@@ -146,7 +155,7 @@ impl Chat {
         self.trouble = None;
         let ctx = ctx.clone();
         self.ear = Some(Ear {
-            listening: voice::listen(move || ctx.request_repaint()),
+            listening: voice::listen(self.speech, move || ctx.request_repaint()),
             text: self.input.clone(),
             sure: true,
             again: std::mem::take(&mut self.again),
@@ -251,6 +260,10 @@ impl Chat {
     pub fn press_microphone(&mut self, ctx: &Context) -> bool {
         if *self.connection.lock().unwrap() != Connection::Connected {
             return false;
+        }
+        if self.ear.is_none() && !self.ears_ready {
+            self.needs_ears = true;
+            return true;
         }
         if let Some(ear) = &self.ear {
             // You are done. The last words may still be on their way.
@@ -687,7 +700,11 @@ impl Chat {
                             } else if self.can_listen()
                                 && theme::icon_button(ui, icon::MIC, "Speak").clicked()
                             {
-                                self.start_listening(ui.ctx());
+                                if self.ears_ready {
+                                    self.start_listening(ui.ctx());
+                                } else {
+                                    self.needs_ears = true;
+                                }
                             }
                         }
                     });
@@ -841,8 +858,13 @@ fn is_goodbye(text: &str) -> bool {
         "that's all",
         "that is all",
         "never mind",
+        "නවත්වන්න",
+        "නවතින්න",
+        "ස්තූතියි",
+        "ස්තුතියි",
     ]
-    .contains(&plain(text).as_str())
+    .iter()
+    .any(|word| plain(word) == plain(text))
 }
 
 /// Speech recognition makes such words out of coughs, steps and music. Nobody pressed the

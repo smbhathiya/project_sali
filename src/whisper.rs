@@ -5,9 +5,9 @@
 use crate::update::fetch;
 use crate::voice::Heard;
 use anyhow::{Context, Result, bail, ensure};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,23 +16,63 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 use windows::Win32::Media::Audio::*;
 
+/// The languages you speak to Sali.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Speech {
+    #[default]
+    Both,
+    English,
+    Sinhala,
+}
+
+/// Something to download. Its mark is written when it is complete.
 struct Part {
     link: &'static str,
     size: u64,
     sha256: &'static str,
+    file: &'static str,
+    mark: &'static str,
 }
 
 const PROGRAM: Part = Part {
     link: "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip",
     size: 9_168_428,
     sha256: "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
+    file: "program.zip",
+    mark: "ready-program",
 };
-const MODEL: Part = Part {
+const ENGLISH: Part = Part {
     link: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
     size: 190_085_487,
     sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+    file: "model.bin",
+    mark: "ready-english",
 };
-pub const SIZE: u64 = PROGRAM.size + MODEL.size;
+/// Whisper small, trained on Sinhala by SinhaSpeech (University of Moratuwa). On our recordings
+/// it got 1 word in 12 wrong, where the ordinary Whisper doesn't even find the language.
+const SINHALA: Part = Part {
+    link: "https://huggingface.co/ceylonailabs/whisper-small-sinhala-ggml/resolve/main/ggml-small-sinhala-q8_0.bin",
+    size: 264_464_624,
+    sha256: "31cd2b148cbc883e842a42754952a20068b2df70c9230721bfdf197add5fbda8",
+    file: "sinhala.bin",
+    mark: "ready-sinhala",
+};
+
+impl Speech {
+    pub const ALL: [(Self, &str); 3] = [
+        (Self::Both, "Both"),
+        (Self::English, "English"),
+        (Self::Sinhala, "Sinhala"),
+    ];
+
+    fn parts(self) -> &'static [Part] {
+        match self {
+            Self::Both => &[PROGRAM, ENGLISH, SINHALA],
+            Self::English => &[PROGRAM, ENGLISH],
+            Self::Sinhala => &[PROGRAM, SINHALA],
+        }
+    }
+}
 
 const RATE: usize = 16000;
 /// 30 milliseconds of sound.
@@ -47,40 +87,58 @@ fn folder() -> Result<PathBuf> {
     Ok(PathBuf::from(base).join("Sali").join("whisper"))
 }
 
-/// The folder of Whisper, if all of it is there. The mark is written last.
-pub fn ready() -> Option<PathBuf> {
-    folder().ok().filter(|f| f.join("ready").is_file())
+impl Part {
+    fn is_in(&self, folder: &Path) -> bool {
+        // Sali 0.7.0 marked the program and the English model together.
+        folder.join(self.mark).is_file()
+            || (self.mark != SINHALA.mark && folder.join("ready").is_file())
+    }
+}
+
+/// How much has to be downloaded before Sali understands this well.
+pub fn missing(speech: Speech) -> u64 {
+    folder().map_or(0, |f| missing_in(&f, speech))
+}
+
+fn missing_in(folder: &Path, speech: Speech) -> u64 {
+    let parts = speech.parts().iter().filter(|p| !p.is_in(folder));
+    parts.map(|p| p.size).sum()
+}
+
+/// What can listen now: everything you chose, or else the part of it that is there.
+pub fn ready(speech: Speech) -> Option<(PathBuf, Speech)> {
+    let folder = folder().ok()?;
+    [speech, Speech::English, Speech::Sinhala]
+        .into_iter()
+        .find(|s| (*s == speech || speech == Speech::Both) && missing_in(&folder, *s) == 0)
+        .map(|s| (folder, s))
 }
 
 pub fn remove() -> Result<()> {
     std::fs::remove_dir_all(folder()?).context("Whisper is in use. Try again in a moment")
 }
 
-/// Downloads Whisper, makes sure it arrived unchanged, and tries it.
-pub fn install(done: &AtomicU64) -> Result<()> {
-    install_in(&folder()?, done)
+/// Downloads what is missing, makes sure it arrived unchanged, and tries it.
+pub fn install(speech: Speech, done: &AtomicU64) -> Result<()> {
+    install_in(&folder()?, speech, done)
 }
 
-fn install_in(folder: &Path, done: &AtomicU64) -> Result<()> {
-    let _ = std::fs::remove_dir_all(folder);
-    let result = (|| {
-        let zip = folder.join("program.zip");
-        let model = folder.join("model.bin");
-        fetch(PROGRAM.link, PROGRAM.size, PROGRAM.sha256, &zip, &|n| {
-            done.store(n, SeqCst)
-        })?;
-        unpack(&zip, folder)?;
-        let _ = std::fs::remove_file(&zip);
-        fetch(MODEL.link, MODEL.size, MODEL.sha256, &model, &|n| {
-            done.store(PROGRAM.size + n, SeqCst)
-        })?;
-        recognise(folder, &vec![0; RATE]).context("Whisper doesn't run on this PC. It may need the Microsoft Visual C++ Redistributable (x64)")?;
-        std::fs::write(folder.join("ready"), "b5907").context("Whisper can't be saved")
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(folder);
+fn install_in(folder: &Path, speech: Speech, done: &AtomicU64) -> Result<()> {
+    let mut before = 0;
+    for part in speech.parts().iter().filter(|p| !p.is_in(folder)) {
+        let file = folder.join(part.file);
+        let tell = |n| done.store(before + n, SeqCst);
+        fetch(part.link, part.size, part.sha256, &file, &tell)?;
+        before += part.size;
+        if part.mark == PROGRAM.mark {
+            unpack(&file, folder)?;
+            let _ = std::fs::remove_file(&file);
+        } else {
+            run(folder, part.file, "en", &vec![0; RATE]).context("Whisper doesn't run on this PC. It may need the Microsoft Visual C++ Redistributable (x64)")?;
+        }
+        std::fs::write(folder.join(part.mark), "1").context("Whisper can't be saved")?;
     }
-    result
+    Ok(())
 }
 
 /// Takes only the files that are needed out of the archive.
@@ -122,7 +180,13 @@ fn wav(samples: &[i16]) -> Vec<u8> {
 
 #[derive(Deserialize)]
 struct Output {
+    result: Language,
     transcription: Vec<Piece>,
+}
+
+#[derive(Deserialize)]
+struct Language {
+    language: String,
 }
 
 #[derive(Deserialize)]
@@ -138,37 +202,103 @@ struct Token {
 }
 
 /// The words in the sound. Empty if there are none, or if Whisper is only guessing.
-fn recognise(folder: &Path, samples: &[i16]) -> Result<String> {
+fn recognise(folder: &Path, speech: Speech, samples: &[i16]) -> Result<String> {
+    if speech != Speech::Sinhala {
+        let language = if speech == Speech::Both { "auto" } else { "en" };
+        let (text, found) = run(folder, ENGLISH.file, language, samples)?;
+        if found == "en" {
+            return Ok(text);
+        }
+    }
+    let mut all = String::new();
+    for piece in short_pieces(samples) {
+        let (text, _) = run(folder, SINHALA.file, "si", piece)?;
+        if !all.is_empty() && !text.is_empty() {
+            all.push(' ');
+        }
+        all.push_str(&text);
+    }
+    Ok(all)
+}
+
+/// The Sinhala model writes only one sentence at a time, so long speech is cut where it is
+/// quietest.
+fn short_pieces(mut samples: &[i16]) -> Vec<&[i16]> {
+    const LONGEST: usize = 8 * RATE;
+    let mut pieces = vec![];
+    while samples.len() > LONGEST {
+        let power = |at: &usize| -> u64 {
+            let frame = &samples[*at..*at + FRAME * 4];
+            frame
+                .iter()
+                .map(|&v| u64::from(v.unsigned_abs()).pow(2))
+                .sum()
+        };
+        let places = (LONGEST / 2..LONGEST - FRAME * 4).step_by(FRAME);
+        let at = places.min_by_key(power).unwrap_or(LONGEST) + FRAME * 2;
+        let (piece, rest) = samples.split_at(at);
+        pieces.push(piece);
+        samples = rest;
+    }
+    pieces.push(samples);
+    pieces
+}
+
+/// Gives the words and the language of the sound.
+fn run(folder: &Path, model: &str, language: &str, samples: &[i16]) -> Result<(String, String)> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get() / 2);
     // Whisper looks at 30 seconds, in 1500 steps. Fewer steps are faster.
     let steps = (samples.len() * 50 / RATE + 128).clamp(512, 1500);
-    let mut run = Command::new(folder.join("whisper-cli.exe"))
+    let mut command = Command::new(folder.join("whisper-cli.exe"));
+    command
         .current_dir(folder)
-        .args(["-m", "model.bin", "-f", "-", "-l", "en"])
-        .args(["-np", "-sns", "-oj", "-ojf", "-bs", "1", "-bo", "1"])
+        .args(["-m", model, "-f", "-", "-l", language])
+        .args(["-nt", "-sns", "-oj", "-ojf", "-bs", "1", "-bo", "1"])
         .args(["-t", &threads.clamp(2, 8).to_string()])
-        .args(["-ac", &steps.to_string(), "--prompt", NAMES])
+        .args(["-ac", &steps.to_string()])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .context("Whisper can't be started")?;
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW);
+    if language != "si" {
+        command.args(["--prompt", NAMES]);
+    }
+    let mut run = command.spawn().context("Whisper can't be started")?;
     let mut input = run.stdin.take().context("Whisper doesn't listen")?;
     let sound = wav(samples);
     let writer = std::thread::spawn(move || {
         let _ = input.write_all(&sound);
     });
-    let mut out = vec![];
-    if let Some(mut stdout) = run.stdout.take() {
-        stdout.read_to_end(&mut out)?;
+    let mut stdout = run.stdout.take().context("Whisper doesn't answer")?;
+    let reader = std::thread::spawn(move || {
+        let mut out = vec![];
+        stdout.read_to_end(&mut out).map(|_| out)
+    });
+    let mut reports = BufReader::new(run.stderr.take().context("Whisper doesn't answer")?);
+    let mut line = vec![];
+    while reports.read_until(b'\n', &mut line)? > 0 {
+        // It would now write nonsense in a language that it doesn't know. That takes seconds.
+        if let Some(found) = other_language(&String::from_utf8_lossy(&line)) {
+            let _ = run.kill();
+            let _ = (run.wait(), writer.join(), reader.join());
+            return Ok((String::new(), found));
+        }
+        line.clear();
     }
     let _ = writer.join();
+    let out = reader.join().unwrap_or_else(|_| Ok(vec![]))?;
     ensure!(run.wait()?.success(), "Whisper stopped unexpectedly");
     understood(&String::from_utf8_lossy(&out))
 }
 
-fn understood(answer: &str) -> Result<String> {
+/// The language in Whisper's report, if it isn't English.
+fn other_language(report: &str) -> Option<String> {
+    let (_, found) = report.split_once("auto-detected language: ")?;
+    let found = found.split_whitespace().next()?;
+    (found != "en").then(|| found.into())
+}
+
+fn understood(answer: &str) -> Result<(String, String)> {
     let start = answer.find('{').context("Whisper gave no answer")?;
     let output: Output = serde_json::from_str(&answer[start..]).context("Whisper was unclear")?;
     let tokens: Vec<f32> = output
@@ -180,7 +310,7 @@ fn understood(answer: &str) -> Result<String> {
         .collect();
     let certain = tokens.iter().sum::<f32>() / tokens.len().max(1) as f32;
     if certain < 0.6 {
-        return Ok(String::new());
+        return Ok((String::new(), output.result.language));
     }
     let text: String = output
         .transcription
@@ -190,11 +320,9 @@ fn understood(answer: &str) -> Result<String> {
     let text = text.trim();
     // Such as [BLANK_AUDIO] or (music).
     let sound_only = text.starts_with(['[', '(', '*']) && text.ends_with([']', ')', '*']);
-    Ok(if sound_only {
-        String::new()
-    } else {
-        text.into()
-    })
+    // A letter that was cut in half.
+    let text = if sound_only { "" } else { text }.replace('\u{FFFD}', "");
+    Ok((text, output.result.language))
 }
 
 /// Whether a piece of sound has the pitch of a human voice.
@@ -230,8 +358,8 @@ impl Cutter {
     const PAUSE: usize = 25;
     /// How many frames before the first loud one belong to the sentence.
     const BEFORE: usize = 12;
-    /// How many frames need the pitch of a voice: 0.24 seconds.
-    const VOICED: usize = 8;
+    /// How many frames need the pitch of a voice: 0.15 seconds.
+    const VOICED: usize = 5;
     const LONGEST: usize = 25 * RATE;
 
     /// Gives the sentences that are complete.
@@ -389,14 +517,14 @@ impl Drop for Microphone {
 
 /// Listens to the microphone until `stop`. After `finish`, only what was said so far counts.
 pub fn listen(
-    folder: &Path,
+    (folder, speech): (&Path, Speech),
     number: u32,
     stop: &AtomicBool,
     finish: &AtomicBool,
     tell: impl Fn(Heard) + Sync,
 ) -> Result<()> {
     let mut microphone = Microphone::open(number)?;
-    follow(folder, stop, finish, tell, move || {
+    follow((folder, speech), stop, finish, tell, move || {
         std::thread::sleep(Duration::from_millis(30));
         microphone.read().map(Some)
     })
@@ -404,7 +532,7 @@ pub fn listen(
 
 /// `next` gives more sound, or None when there is no more.
 fn follow(
-    folder: &Path,
+    (folder, speech): (&Path, Speech),
     stop: &AtomicBool,
     finish: &AtomicBool,
     tell: impl Fn(Heard) + Sync,
@@ -419,7 +547,7 @@ fn follow(
                 if stop.load(SeqCst) {
                     break;
                 }
-                let text = recognise(folder, &sentence)?;
+                let text = recognise(folder, speech, &sentence)?;
                 let more = waiting.fetch_sub(1, SeqCst) > 1;
                 if !stop.load(SeqCst) {
                     tell(Heard::Sure(text));
@@ -528,17 +656,40 @@ mod tests {
     }
 
     #[test]
+    fn notices_another_language() {
+        let report = |l| format!("whisper_full_with_state: auto-detected language: {l} (p = 0.9)");
+        assert_eq!(other_language(&report("hi")).as_deref(), Some("hi"));
+        assert_eq!(other_language(&report("en")), None);
+        assert_eq!(other_language("whisper_init: loading"), None);
+    }
+
+    #[test]
+    fn long_speech_is_cut_where_it_is_quiet() {
+        let sound = [voice(5.0), noise(0.4, |_| 20.0), voice(6.0)].concat();
+        let pieces = short_pieces(&sound);
+        assert_eq!(pieces.iter().map(|p| p.len()).sum::<usize>(), sound.len());
+        assert_eq!(pieces.len(), 2);
+        let cut = pieces[0].len() as f32 / RATE as f32;
+        assert!((5.0..5.4).contains(&cut), "{cut}");
+    }
+
+    #[test]
     fn a_guess_is_no_answer() {
         let answer = |text: &str, p: f32| {
             let json = format!(
-                r#"{{"transcription":[{{"text":" {text}","tokens":[{{"text":"[_BEG_]","p":0.1}},{{"text":" a","p":{p}}}]}}]}}"#
+                r#"{{"result":{{"language":"en"}},"transcription":[{{"text":" {text}","tokens":[{{"text":"[_BEG_]","p":0.1}},{{"text":" a","p":{p}}}]}}]}}"#
             );
-            understood(&json).unwrap()
+            understood(&json).unwrap().0
         };
         assert_eq!(answer("Close Chrome.", 0.9), "Close Chrome.");
         assert_eq!(answer("Close Chrome.", 0.4), "");
         assert_eq!(answer("[BLANK_AUDIO]", 0.9), "");
-        assert_eq!(understood(r#"{"transcription":[]}"#).unwrap(), "");
+        assert_eq!(
+            understood(r#"{"result":{"language":"en"},"transcription":[]}"#)
+                .unwrap()
+                .0,
+            ""
+        );
         assert!(understood("").is_err());
     }
 
@@ -548,11 +699,11 @@ mod tests {
     #[ignore = "needs Whisper and recordings"]
     fn live_whisper_understands_recordings() {
         let folder = PathBuf::from(std::env::var_os("SALI_WHISPER").unwrap());
-        if !folder.join("ready").is_file() {
-            let done = AtomicU64::new(0);
-            install_in(&folder, &done).unwrap();
-            assert_eq!(done.load(SeqCst), SIZE);
-        }
+        let size = missing_in(&folder, Speech::Both);
+        let done = AtomicU64::new(0);
+        install_in(&folder, Speech::Both, &done).unwrap();
+        assert_eq!(done.load(SeqCst), size);
+        assert_eq!(missing_in(&folder, Speech::Both), 0);
         let mut files: Vec<_> = std::fs::read_dir(std::env::var_os("SALI_SOUNDS").unwrap())
             .unwrap()
             .map(|f| f.unwrap().path())
@@ -569,7 +720,10 @@ mod tests {
             let (stop, finish) = (AtomicBool::new(false), AtomicBool::new(false));
             let began = std::time::Instant::now();
             let tell = |h| heard.lock().unwrap().push(h);
-            follow(&folder, &stop, &finish, tell, || Ok(pieces.next())).unwrap();
+            follow((&folder, Speech::Both), &stop, &finish, tell, || {
+                Ok(pieces.next())
+            })
+            .unwrap();
             let heard = heard.into_inner().unwrap();
             let sure: Vec<_> = heard.iter().filter(|h| **h != Heard::Speaking).collect();
             let name = file.file_name().unwrap();

@@ -1,7 +1,8 @@
 //! Sali's ears and voice: the speech recognition and the voices that come with Windows. Both work
 //! on this PC without the internet, and nothing you say is kept.
 
-use crate::{microphone, whisper};
+use crate::microphone;
+use crate::whisper::{self, Speech};
 use anyhow::{Context, Result};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -95,11 +96,11 @@ pub fn pretend() -> (Sender<Heard>, Listening) {
 }
 
 /// Starts listening to the microphone.
-pub fn listen(wake: impl Fn() + Send + Sync + 'static) -> Listening {
+pub fn listen(speech: Speech, wake: impl Fn() + Send + Sync + 'static) -> Listening {
     let (tx, heard) = channel();
     let stop = Arc::new(AtomicBool::new(false));
     let until = stop.clone();
-    let whisper = whisper::ready();
+    let whisper = whisper::ready(speech);
     let finish = whisper.is_some().then(Arc::<AtomicBool>::default);
     let finished = finish.clone().unwrap_or_default();
     // Whisper only starts after a pause, so most of the waiting is already done.
@@ -110,9 +111,9 @@ pub fn listen(wake: impl Fn() + Send + Sync + 'static) -> Listening {
             wake();
         };
         let result = match whisper {
-            Some(folder) => microphone::find()
+            Some((folder, speech)) => microphone::find()
                 .context(NO_MICROPHONE)
-                .and_then(|m| whisper::listen(&folder, m.number, &until, &finished, tell)),
+                .and_then(|m| whisper::listen((&folder, speech), m.number, &until, &finished, tell)),
             None => source().and_then(|from| recognise(from, &until, tell)),
         };
         tell(Heard::Ended(result.err().map(|e| e.to_string())));
@@ -210,6 +211,12 @@ fn words(phrase: &ISpPhrase) -> Result<String> {
     }
 }
 
+/// Windows has no Sinhala voice, and the others only read the numbers in a Sinhala text.
+fn can_say(text: &str) -> bool {
+    let sinhala = |c| ('\u{D80}'..='\u{DFF}').contains(&c);
+    text.chars().any(char::is_alphanumeric) && !text.chars().any(sinhala)
+}
+
 enum Order {
     Say(String),
     Hush,
@@ -231,7 +238,7 @@ impl Speaker {
     }
 
     pub fn say(&self, text: &str) {
-        if text.chars().any(char::is_alphanumeric) {
+        if can_say(text) {
             self.busy.store(true, SeqCst);
             let _ = self.orders.send(Order::Say(text.into()));
         }
@@ -338,11 +345,18 @@ mod tests {
     }
 
     #[test]
+    fn stays_silent_when_no_voice_can_read_it() {
+        assert!(can_say("You use 3 GB."));
+        assert!(!can_say(" …"));
+        assert!(!can_say("ඔබ 3 GB භාවිතා කරයි."));
+    }
+
+    #[test]
     fn says_when_there_is_no_microphone() {
         if microphone::find().is_some() {
             return;
         }
-        let ear = listen(|| {});
+        let ear = listen(Speech::Both, || {});
         let heard = ear.heard.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(matches!(heard, Heard::Ended(Some(why)) if why.contains("microphone")));
     }
