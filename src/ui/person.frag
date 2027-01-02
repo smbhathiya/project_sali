@@ -194,16 +194,18 @@ vec4 sali(vec2 p) {
             float side = (i == 0) ? 1.0 : -1.0;            // towards her nose
             float edge = max(pixel / scale / eyes[i].w, 0.03);
             float round_eye = sqrt(max(1.0 - e.x * e.x / 1.16, 0.0));
-            float lid_y = mix(-1.06, 0.58, blink) * round_eye;
+            // Most blinks go to about 0.9: the eye has to be quite shut by then.
+            float down = min(blink / 0.84, 1.0);
+            float lid_y = mix(-1.06, 0.58, down) * round_eye;
             // Wider on the outside, where the painted lashes sweep out.
-            vec2 wide = (e - vec2(0.0, 0.04)) / vec2(mix(1.44, 1.32, smoothstep(-0.9, 0.3, e.x * side)), 1.36);
-            float around = 1.0 - smoothstep(0.82, 1.04, length(wide));
+            vec2 wide = (e - vec2(0.0, 0.04)) / vec2(mix(1.44, 1.32, smoothstep(-0.9, 0.3, e.x * side)), e.y < 0.0 ? 1.43 : 1.54);
+            float around = 1.0 - smoothstep(0.78, 1.04, length(wide));
             // The lower lid rises to meet it, so the eye never looks see-through.
-            float shut = smoothstep(0.55, 0.88, blink);
+            float shut = smoothstep(0.60, 0.98, down);
             float low_y = mix(1.45, 0.50, shut) * max(round_eye, 0.35);
-            float below = smoothstep(low_y - edge, low_y + edge, e.y) * smoothstep(0.45, 0.60, blink);
+            float below = smoothstep(low_y - edge, low_y + edge, e.y) * smoothstep(0.50, 0.65, down);
             float above = 1.0 - smoothstep(lid_y - edge, lid_y + edge, e.y);
-            float cover = around * max(above, below) * smoothstep(0.015, 0.14, blink);
+            float cover = around * max(max(above, below), smoothstep(0.90, 1.0, down)) * smoothstep(0.015, 0.14, blink);
 
             // Her own skin from all around the eye, the nearest the most, so that no edge shows.
             // Hair, eyebrows and lashes are left out.
@@ -224,9 +226,9 @@ vec4 sali(vec2 p) {
             }
             skin /= sum;
             // Round like the eye beneath it, with a faint fold where the lid begins.
-            skin *= 1.0 + 0.025 * exp(-dot(e - vec2(0.0, -0.1), e - vec2(0.0, -0.1)) * 2.2);
+            skin *= 1.0 + 0.012 * exp(-dot(e - vec2(0.0, -0.1), e - vec2(0.0, -0.1)) * 2.2);
             float fold = abs(e.y + 0.74 * round_eye);
-            skin *= 1.0 - 0.05 * (1.0 - smoothstep(0.0, 0.15, fold)) * smoothstep(0.15, 0.6, blink)
+            skin *= 1.0 - 0.018 * (1.0 - smoothstep(0.0, 0.18, fold)) * smoothstep(0.15, 0.6, blink)
                         * smoothstep(0.25, 0.8, round_eye);
             lid_rgb = mix(lid_rgb, skin, step(lid, cover));
             lid = max(lid, cover);
@@ -237,8 +239,8 @@ vec4 sali(vec2 p) {
                        * (1.0 - smoothstep(1.00, 1.09, abs(e.x)));
             for (int n = 0; n < 3; n++) {
                 float at = -side * (0.62 + 0.17 * float(n));
-                vec2 root = vec2(at, mix(-1.06, 0.58, blink) * sqrt(max(1.0 - at * at / 1.16, 0.0)));
-                vec2 way = vec2(-side * (0.16 + 0.05 * float(n)), mix(-0.20, 0.17 - 0.05 * float(n), smoothstep(0.3, 0.8, blink)));
+                vec2 root = vec2(at, mix(-1.06, 0.58, down) * sqrt(max(1.0 - at * at / 1.16, 0.0)));
+                vec2 way = vec2(-side * (0.16 + 0.05 * float(n)), mix(-0.20, 0.17 - 0.05 * float(n), smoothstep(0.3, 0.8, down)));
                 vec2 from_root = e - root;
                 float along = clamp(dot(from_root, way) / dot(way, way), 0.0, 1.0);
                 float d = length((from_root - way * along) * vec2(eyes[i].z / eyes[i].w, 1.0));

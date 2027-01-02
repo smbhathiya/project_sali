@@ -105,7 +105,7 @@ pub const RATE: usize = 16000;
 const FRAME: usize = 480;
 /// Names that Whisper would otherwise mistake for other words. Only names: from noise, Whisper
 /// likes to make up what it finds here.
-const NAMES: &str = "Sali, Molly, Chloe, Nova, Claude, Chrome, Edge, Firefox, Brave, Spotify, Windows.";
+const NAMES: &str = "Sali, Molly, Nova, Claude, Chrome, Edge, Firefox, Brave, Spotify, Windows.";
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 fn folder() -> Result<PathBuf> {
@@ -854,14 +854,6 @@ const MOLLY: Sounds = Sounds {
     end: EE,
     not: &[],
 };
-/// Chloe, Khloe, Cloey, Clowie.
-const CHLOE: Sounds = Sounds {
-    whole: &["ක්ලෝයි", "ක්ලොයි", "chloe", "khloe", "cloe", "cloey", "chloey"],
-    first: &['c', 'k'],
-    middle: &['l'],
-    end: &["oe", "oey", "oi", "owie", "oy"],
-    not: &["close"],
-};
 /// Nova, Novah, Nowa, Nover.
 const NOVA: Sounds = Sounds {
     whole: &["නෝවා", "නොවා", "නෝව", "නොව"],
@@ -875,7 +867,6 @@ const NOVA: Sounds = Sounds {
 fn is_name(word: &str, name: &str) -> bool {
     let s = match name {
         "Molly" => MOLLY,
-        "Chloe" => CHLOE,
         "Nova" => NOVA,
         _ => SALI,
     };
@@ -1258,17 +1249,16 @@ mod tests {
             ("Hey Sally, stop.", "Sali"),
             ("Hey Molly, stop.", "Molly"),
             ("Hi, Mollie! Stop.", "Molly"),
-            ("Hey Chloe, stop.", "Chloe"),
             ("Hey Nova, stop.", "Nova"),
             ("Henova. Stop.", "Nova"),
             ("හේ නෝවා stop", "Nova"),
         ] {
-            for who in ["Sali", "Molly", "Chloe", "Nova"] {
+            for who in ["Sali", "Molly", "Nova"] {
                 assert_eq!(called(text, who).is_some(), who == name, "{text} {who}");
             }
         }
-        for other in ["Hey Mary", "Hey Polly", "Hey, never mind", "Hey Noah", "He moved over", "Hey, no"] {
-            assert!(["Molly", "Chloe", "Nova"].iter().all(|n| called(other, n).is_none()), "{other}");
+        for other in ["Hey Mary", "Hey Chloe", "Hey Polly", "Hey, never mind", "Hey Noah", "He moved over", "Hey, no"] {
+            assert!(["Molly", "Nova"].iter().all(|n| called(other, n).is_none()), "{other}");
         }
     }
 

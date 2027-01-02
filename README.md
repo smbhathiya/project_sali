@@ -55,11 +55,12 @@ another colour, a symbol or a photo, then or later in Settings. Others see your 
 while chat is on.
 
 **Settings** also shows a picture of each companion to choose from: Nova (the pill),
-Sali, Molly or Chloe. You can switch between Light, Dark
-and Same as Windows there too. Each one comes to her own name: "Hey Nova", "Hey Sali", "Hey Molly" or "Hey Chloe".
+Sali or Molly. You can switch between Light, Dark
+and Same as Windows there too. Each one comes to her own name: "Hey Nova", "Hey Sali" or "Hey Molly".
 
 Pick a girl up and drop her, and she falls. Lower her gently to the floor and let go, and she bows
 instead. Sali giggles at some touches of the mouse, and drinks coffee now and then.
+After four minutes without you she falls asleep on the ground, until you point at her or talk to her.
 
 While a girl is on the screen, **Her size** in Settings makes her smaller or bigger, from 60% to
 160%. Her feet stay where they are.
@@ -136,7 +137,7 @@ Sinhala answer is shown but not spoken.
 Without the files, Sali
 uses the recognition that comes with Windows, which is much weaker and knows no Sinhala.
 
-**Hey Sali, Hey Molly, Hey Chloe, Hey Nova.** Turn this on in Settings, under Voice, and say the name of the one
+**Hey Sali, Hey Molly, Hey Nova.** Turn this on in Settings, under Voice, and say the name of the one
 you chose, such as "Hey Nova, what time is it?", while you see
 the pill or the girl. Light runs out from the pill, or the girl waves, and you can go on speaking at
 once. The microphone is then on all the time, and a thin ring around it says so. The sound stays on

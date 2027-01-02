@@ -28,20 +28,15 @@ pub enum Action {
     Sit,
     LookAround,
     Nap,
-    Kiss,
-    Stars,
-    Balloon,
-    Party,
     Sneeze,
     Bow,
-    Snow,
     Workout,
     Coffee,
     Tickle,
 }
 
 impl Action {
-    pub const ALL: [(Self, &str); 32] = [
+    pub const ALL: [(Self, &str); 27] = [
         (Self::Greet, "greet"),
         (Self::Wave, "wave"),
         (Self::Walk, "walk"),
@@ -64,13 +59,8 @@ impl Action {
         (Self::Sit, "sit"),
         (Self::LookAround, "look_around"),
         (Self::Nap, "nap"),
-        (Self::Kiss, "blow_kiss"),
-        (Self::Stars, "watch_stars"),
-        (Self::Balloon, "balloon"),
-        (Self::Party, "party"),
         (Self::Sneeze, "sneeze"),
         (Self::Bow, "bow"),
-        (Self::Snow, "snow"),
         (Self::Workout, "workout"),
         (Self::Coffee, "drink_coffee"),
         (Self::Tickle, "tickle"),
@@ -104,13 +94,8 @@ impl Action {
             Self::Sit => 9.0,
             Self::LookAround => 3.6,
             Self::Nap => 10.0,
-            Self::Kiss => 3.4,
-            Self::Stars => 8.0,
-            Self::Balloon => 8.0,
-            Self::Party => 4.4,
             Self::Sneeze => 3.0,
             Self::Bow => 3.2,
-            Self::Snow => 8.5,
             Self::Workout => 7.0,
             Self::Coffee => 15.0,
             Self::Tickle => 2.8,
@@ -130,7 +115,6 @@ impl Action {
                 | Self::Jump
                 | Self::Spin
                 | Self::ListenMusic
-                | Self::Party
                 | Self::Bow
                 | Self::Workout
         )
@@ -153,6 +137,8 @@ pub struct Mood {
     pub alt_pose: bool,
     /// It is late at night. She dozes while nobody needs her.
     pub sleepy: bool,
+    /// Nobody has needed her for long: fast asleep on the ground.
+    pub asleep: bool,
     pub thinking: bool,
     pub asking: bool,
     pub talking: bool,
@@ -270,14 +256,13 @@ impl Rig {
 pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>) -> Rig {
     let calm = 1.0 - mood.worry;
     let molly = mood.character == Character::Molly;
-    let chloe = mood.character == Character::Chloe;
     let up_gaze = (-look[1]).max(0.0);
     let stand_art = if mood.alt_pose {
         Art::StandRelax
     } else {
         Art::Stand
     };
-    let sit_art = if mood.alt_pose {
+    let sit_art = if mood.alt_pose || mood.asleep {
         Art::SitCozy
     } else {
         Art::Sit
@@ -490,6 +475,20 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         }
     }
 
+    if mood.asleep && mood.resting && action.is_none() {
+        let breath = (time * 1.25).sin();
+        r.look = [0.0, 0.3];
+        r.head_look = [0.18, 0.62 + 0.09 * breath];
+        r.tilt = 0.17 + 0.02 * breath;
+        r.lean = 0.006 * breath;
+        r.hip = 0.0;
+        r.stretch = 0.992 + 0.006 * breath;
+        r.breath = breath * 1.4;
+        r.blink = 1.0;
+        r.brow = 0.0;
+        r.blush = 0.25;
+    }
+
     let Some((action, t)) = action else { return r };
     match action {
         // Both Greet and Wave use her dedicated waving-hand artwork (standing OR sitting!)
@@ -535,12 +534,12 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
             r.art = stand_art;
             let env = bump(t, 0.0, 4.6);
             let dir = (t * TAU / 4.6).cos();
-            let pace = if chloe { 2.4 } else { 1.95 };
+            let pace = 1.95;
             let step = t * TAU * pace;
-            r.shift = (if chloe { 42.0 } else { 32.0 }) * (t * TAU / 4.6).sin() * env;
-            r.lift = (if chloe { 19.0 } else { 14.0 }) * step.sin().abs() * env;
-            r.hip = (if chloe { 24.0 } else { 17.0 }) * step.sin() * env;
-            r.lean = (dir * (if chloe { 0.032 } else { 0.025 }) + 0.012 * step.cos()) * env;
+            r.shift = 32.0 * (t * TAU / 4.6).sin() * env;
+            r.lift = 14.0 * step.sin().abs() * env;
+            r.hip = 17.0 * step.sin() * env;
+            r.lean = (dir * 0.025 + 0.012 * step.cos()) * env;
             r.turn = (dir * 0.20 + 0.06 * step.sin()) * env;
             r.stretch = 1.0 - 0.028 * step.cos().max(0.0) * env;
             r.tilt = (dir * 0.08 + 0.055 * step.sin()) * env;
@@ -806,27 +805,7 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         Action::Dance => {
             r.art = stand_art;
             let settle = 1.0 - smooth((t - 6.8) / 0.7);
-            if chloe {
-                // Chloe: Sassy, high-energy summer-pop side-step & double hip-pop strut!
-                let beat = t * TAU * 1.18;
-                let side = beat.sin();
-                let pop = (beat * 2.0).sin();
-                r.shift = 36.0 * (beat * 0.5).sin() * settle;
-                r.hip = (34.0 * side + 10.0 * pop) * settle;
-                r.lean = -0.052 * side * settle;
-                r.turn = 0.26 * side * settle;
-                r.tilt = (0.16 * side + 0.05 * pop) * settle;
-                r.stretch = 1.0 - 0.055 * (beat * 2.0).cos().max(0.0) * settle + 0.020 * settle;
-                r.lift = 32.0 * (beat * 2.0 + PI).cos().max(0.0) * settle;
-                r.look = [(-side * 0.45 * settle).clamp(-0.65, 0.65), -0.06];
-                r.head_look = [-side * 0.62 * settle, -0.06];
-                r.talk = 0.36 * (beat * 2.0).sin().max(0.0) * settle;
-                r.vowel = 0.75;
-                r.blink = (0.88 * bump(t % 3.2, 1.3, 1.7)).max(r.blink);
-                r.smile = 0.96;
-                r.brow = 0.50 + 0.20 * pop;
-                r.blush = 0.80;
-            } else if molly {
+            if molly {
                 // Molly: Breezy, flowing indie-cafe wave dance — wide graceful glides & dreamy hair tosses!
                 let beat = t * TAU * 0.76;
                 let glide = beat.sin();
@@ -940,60 +919,6 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
             r.brow = 0.75 * wakes;
             r.stretch = 1.0 + 0.02 * wakes;
         }
-        // Closes her eyes, purses her lips and sends hearts.
-        Action::Kiss => {
-            let lips = bump(t, 0.25, 1.15);
-            let after = bump(t, 1.0, 3.4);
-            r.talk = 0.30 * lips;
-            r.vowel = -1.0;
-            r.blink = (0.92 * bump(t, 0.35, 1.15)).max(r.blink);
-            r.tilt = 0.12 * lips - 0.10 * after;
-            r.head_look = [0.0, 0.12 * lips - 0.10 * after];
-            r.lean = 0.015 * lips;
-            r.smile = 0.95 * after;
-            r.brow = 0.45 * after;
-            r.blush = 0.90 * (lips + after).min(1.0);
-        }
-        // Looks up at small stars, from one to the next.
-        Action::Stars => {
-            let env = smooth(t / 0.7) * (1.0 - smooth((t - 7.1) / 0.8));
-            let side = (t * 0.8).sin();
-            r.look = [0.60 * side * env, -0.75 * env];
-            r.head_look = [0.45 * side * env, -0.62 * env];
-            r.tilt = 0.09 * side * env;
-            r.lean = 0.010 * side * env;
-            r.breath = (t * 1.1).sin();
-            r.brow = 0.60 * env;
-            r.blush = 0.45 * env;
-        }
-        // Follows a balloon until it is out of sight.
-        Action::Balloon => {
-            let env = smooth(t / 0.5) * (1.0 - smooth((t - 7.0) / 0.8));
-            let [x, y] = balloon(t);
-            r.look = [(0.9 * x).clamp(-0.9, 0.9) * env, (1.5 * y - 0.3).clamp(-0.9, 0.6) * env];
-            r.head_look = [0.60 * x * env, (1.1 * y - 0.25).clamp(-0.7, 0.5) * env];
-            r.tilt = 0.10 * x * env;
-            r.hip = if mood.resting { 3.0 } else { 9.0 } * (t * 1.6).sin() * env;
-            r.brow = 0.55 * env;
-            r.blush = 0.40 * env;
-        }
-        Action::Party => {
-            r.art = stand_art;
-            let env = (1.0 - smooth((t - 3.7) / 0.6)) * smooth(t / 0.2);
-            let beat = (t * TAU * 1.25).sin();
-            r.lift = 40.0 * beat.abs() * env;
-            r.stretch = 1.0 - 0.05 * (1.0 - beat.abs()) * env;
-            r.hip = 20.0 * beat * env;
-            r.turn = 0.20 * (t * TAU * 0.625).sin() * env;
-            r.tilt = 0.13 * beat * env;
-            r.look[1] = -0.30 * env;
-            r.head_look[1] = -0.25 * env;
-            r.talk = 0.45 * beat.abs() * env;
-            r.vowel = 0.9;
-            r.smile = 0.95;
-            r.brow = 0.60 * env;
-            r.blush = 0.80 * env;
-        }
         // Ah... ah... choo!
         Action::Sneeze => {
             let tickle = bump(t, 0.0, sneeze::BURST * 2.0) * f32::from(t < sneeze::BURST);
@@ -1024,19 +949,6 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
             r.blink = (0.95 * bump(t, 0.6, 1.7)).max(r.blink);
             r.brow = 0.45 * after;
             r.blush = 0.35 + 0.35 * after;
-        }
-        // Snow falls softly around her, and she watches the flakes.
-        Action::Snow => {
-            let env = smooth(t / 0.7) * (1.0 - smooth((t - 7.5) / 0.9));
-            let side = (t * 1.05).sin();
-            let fall = (t * 1.9).cos();
-            r.look = [0.65 * side * env, (-0.25 + 0.35 * fall) * env];
-            r.head_look = [0.50 * side * env, (-0.22 + 0.25 * fall) * env];
-            r.tilt = 0.10 * side * env;
-            r.hip = if mood.resting { 4.0 } else { 12.0 } * side * env;
-            r.blink = (0.92 * bump(t, 3.9, 4.9)).max(r.blink);
-            r.brow = 0.45 * env;
-            r.blush = 0.60 * env;
         }
         // Warms her hands on the mug, and drinks twice with her eyes closed.
         Action::Coffee => {
@@ -1092,12 +1004,6 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
     r
 }
 
-/// Where the balloon is, from her head: -1 to 1 across and down. It rises slowly beside her.
-pub fn balloon(t: f32) -> [f32; 2] {
-    let way = t / Action::Balloon.seconds();
-    [0.62 + 0.12 * (t * 1.4).sin() - 0.25 * way, 0.62 - 1.35 * way]
-}
-
 pub mod coffee {
     /// From when to when the mug is at her lips, in seconds.
     pub const SIPS: [(f32, f32); 2] = [(3.2, 5.8), (9.0, 11.8)];
@@ -1139,7 +1045,6 @@ mod tests {
         for character in [
             Character::Sali,
             Character::Molly,
-            Character::Chloe,
         ] {
             let mood = Mood {
                 character,
@@ -1197,7 +1102,7 @@ mod tests {
     fn everybody_has_a_picture_for_every_pose() {
         let sali = Art::ALL.into_iter().take_while(|a| *a != Art::Molly);
         for pose in sali.filter(|a| *a != Art::Back) {
-            for who in [Character::Molly, Character::Chloe] {
+            for who in [Character::Molly] {
                 let own = who.art(pose);
                 assert_ne!(own, pose, "{who:?} {pose:?}");
                 assert_eq!(own.is_low(), pose.is_low() && (pose != Art::SitWave || who.waves_sitting()), "{who:?} {pose:?}");
@@ -1218,6 +1123,19 @@ mod tests {
         };
         assert!(closed(true) > 400 && closed(true) < 600);
         assert!(closed(false) < 100);
+    }
+
+    #[test]
+    fn sleeps_on_the_ground_with_her_eyes_shut() {
+        for character in [Character::Sali, Character::Molly] {
+            let mood = Mood { character, resting: true, asleep: true, ..Default::default() };
+            for i in 0..600 {
+                let r = pose(i as f32 * 0.1, [0.8, -0.5], mood, None);
+                assert!(r.art.is_low() && r.blink == 1.0, "{character:?}");
+            }
+            let talks = pose(1.0, [0.0; 2], mood, Some((Action::Wave, 1.0)));
+            assert!(talks.blink < 0.5, "a move wakes her");
+        }
     }
 
     #[test]

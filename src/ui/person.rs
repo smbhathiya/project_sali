@@ -8,7 +8,7 @@ use eframe::glow::{self, HasContext};
 use std::sync::{Arc, Mutex};
 
 /// Height of the visible area in art pixels, with room above her head for jumps & waving hands.
-const VIEW_HEIGHT: f32 = 1700.0;
+const VIEW_HEIGHT: f32 = 1700.0 * 490.0 / 440.0;
 
 /// Who stands on the screen.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -17,8 +17,6 @@ pub enum Character {
     Sali,
     /// The one with the white flower in her hair.
     Molly,
-    /// The one in the pink gingham top with sunglasses and short wavy hair.
-    Chloe,
 }
 
 impl Character {
@@ -26,7 +24,6 @@ impl Character {
         match self {
             Self::Sali => "Sali",
             Self::Molly => "Molly",
-            Self::Chloe => "Chloe",
         }
     }
 
@@ -54,26 +51,12 @@ impl Character {
                 | Art::MollyLaptop => pose,
                 _ => Art::Molly,
             },
-            Self::Chloe => match pose {
-                Art::Stand | Art::StandRelax | Art::Back => Art::Chloe,
-                Art::Sit | Art::SitCozy | Art::Coffee | Art::CoffeeSip => Art::ChloeSit,
-                Art::SitWave => Art::ChloeSitWave,
-                Art::ReadBook => Art::ChloeReadBook,
-                Art::WorkLaptop => Art::ChloeWorkLaptop,
-                Art::ListenMusic => Art::ChloeListenMusic,
-                Art::DragDangle => Art::ChloeDragDangle,
-                Art::Fall => Art::ChloeFall,
-                Art::Landed => Art::ChloeLanded,
-                Art::Wave => Art::ChloeWave,
-                Art::Scared => Art::ChloeScared,
-                _ => pose,
-            },
         }
     }
 
     /// Has she a picture of waving while she sits?
     pub fn waves_sitting(self) -> bool {
-        self != Self::Molly
+        self == Self::Sali
     }
 }
 
@@ -103,23 +86,10 @@ pub enum Art {
     MollySketch,
     MollyMusic,
     MollyLaptop,
-    /// Chloe, standing.
-    Chloe,
     MollyLanded,
     /// Sali with her mug, in her lap and at her lips.
     Coffee,
     CoffeeSip,
-    /// Chloe's own pictures of the poses above.
-    ChloeSit,
-    ChloeSitWave,
-    ChloeReadBook,
-    ChloeWorkLaptop,
-    ChloeListenMusic,
-    ChloeDragDangle,
-    ChloeFall,
-    ChloeLanded,
-    ChloeWave,
-    ChloeScared,
 }
 
 /// Hair that hangs down has no bun to bounce.
@@ -141,7 +111,7 @@ struct Layout {
 }
 
 impl Art {
-    pub const COUNT: usize = 36;
+    pub const COUNT: usize = 25;
     #[cfg(test)]
     pub const ALL: [Self; Self::COUNT] = [
         Self::Stand,
@@ -166,42 +136,14 @@ impl Art {
         Self::MollySketch,
         Self::MollyMusic,
         Self::MollyLaptop,
-        Self::Chloe,
         Self::MollyLanded,
         Self::Coffee,
         Self::CoffeeSip,
-        Self::ChloeSit,
-        Self::ChloeSitWave,
-        Self::ChloeReadBook,
-        Self::ChloeWorkLaptop,
-        Self::ChloeListenMusic,
-        Self::ChloeDragDangle,
-        Self::ChloeFall,
-        Self::ChloeLanded,
-        Self::ChloeWave,
-        Self::ChloeScared,
     ];
-
-    /// The pose that this picture shows, whoever is in it.
-    pub fn shape(self) -> Self {
-        match self {
-            Self::ChloeSit => Self::Sit,
-            Self::ChloeSitWave => Self::SitWave,
-            Self::ChloeReadBook => Self::ReadBook,
-            Self::ChloeWorkLaptop => Self::WorkLaptop,
-            Self::ChloeListenMusic => Self::ListenMusic,
-            Self::ChloeDragDangle => Self::DragDangle,
-            Self::ChloeFall => Self::Fall,
-            Self::ChloeLanded => Self::Landed,
-            Self::ChloeWave => Self::Wave,
-            Self::ChloeScared => Self::Scared,
-            _ => self,
-        }
-    }
 
     pub fn is_sitting(self) -> bool {
         matches!(
-            self.shape(),
+            self,
             Self::Sit
                 | Self::SitCozy
                 | Self::SitWave
@@ -216,7 +158,7 @@ impl Art {
     }
 
     pub fn is_low(self) -> bool {
-        self.is_sitting() || matches!(self.shape(), Self::Landed | Self::MollyLanded)
+        self.is_sitting() || matches!(self, Self::Landed | Self::MollyLanded)
     }
 
     pub fn png(self) -> &'static [u8] {
@@ -243,20 +185,9 @@ impl Art {
             Self::MollySketch => include_bytes!("../../assets/molly_sketch.png"),
             Self::MollyMusic => include_bytes!("../../assets/molly_music.png"),
             Self::MollyLaptop => include_bytes!("../../assets/molly_laptop.png"),
-            Self::Chloe => include_bytes!("../../assets/chloe.png"),
             Self::Coffee => include_bytes!("../../assets/coffee.png"),
             Self::CoffeeSip => include_bytes!("../../assets/coffee_sip.png"),
             Self::MollyLanded => include_bytes!("../../assets/molly_landed.png"),
-            Self::ChloeSit => include_bytes!("../../assets/chloe_sit.png"),
-            Self::ChloeSitWave => include_bytes!("../../assets/chloe_sit_wave.png"),
-            Self::ChloeReadBook => include_bytes!("../../assets/chloe_read_book.png"),
-            Self::ChloeWorkLaptop => include_bytes!("../../assets/chloe_work_laptop.png"),
-            Self::ChloeListenMusic => include_bytes!("../../assets/chloe_listen_music.png"),
-            Self::ChloeDragDangle => include_bytes!("../../assets/chloe_drag_dangle.png"),
-            Self::ChloeFall => include_bytes!("../../assets/chloe_fall.png"),
-            Self::ChloeLanded => include_bytes!("../../assets/chloe_landed.png"),
-            Self::ChloeWave => include_bytes!("../../assets/chloe_wave.png"),
-            Self::ChloeScared => include_bytes!("../../assets/chloe_scared.png"),
         }
     }
 
@@ -324,7 +255,7 @@ impl Art {
             },
             Self::Molly => Layout {
                 ground: [500.0, 1517.0],
-                scale: 1.0,
+                scale: 1.12,
                 hips_y: 660.0,
                 neck: [540.0, 312.0],
                 // Her hair hangs down, so there is no bun to bounce.
@@ -340,7 +271,7 @@ impl Art {
             },
             Self::MollyWave => Layout {
                 ground: [460.0, 1517.0],
-                scale: 0.98,
+                scale: 1.1,
                 hips_y: 670.0,
                 neck: [478.0, 316.0],
                 bun: NO_BUN,
@@ -355,7 +286,7 @@ impl Art {
             },
             Self::MollySit => Layout {
                 ground: [512.0, 1459.0],
-                scale: 0.68,
+                scale: 0.8,
                 hips_y: 1120.0,
                 neck: [492.0, 588.0],
                 bun: NO_BUN,
@@ -370,7 +301,7 @@ impl Art {
             },
             Self::MollyScared => Layout {
                 ground: [512.0, 1491.0],
-                scale: 0.92,
+                scale: 1.03,
                 hips_y: 690.0,
                 neck: [514.0, 368.0],
                 bun: NO_BUN,
@@ -385,7 +316,7 @@ impl Art {
             },
             Self::MollyFall => Layout {
                 ground: [512.0, 1488.0],
-                scale: 0.91,
+                scale: 1.03,
                 hips_y: 810.0,
                 neck: [495.0, 528.0],
                 bun: NO_BUN,
@@ -400,7 +331,7 @@ impl Art {
             },
             Self::MollySketch => Layout {
                 ground: [512.0, 1459.0],
-                scale: 0.700,
+                scale: 0.8,
                 hips_y: 1120.0,
                 neck: [505.0, 610.0],
                 bun: NO_BUN,
@@ -415,7 +346,7 @@ impl Art {
             },
             Self::MollyMusic => Layout {
                 ground: [480.0, 1515.0],
-                scale: 0.985,
+                scale: 1.1,
                 hips_y: 670.0,
                 neck: [495.0, 314.0],
                 bun: NO_BUN,
@@ -430,7 +361,7 @@ impl Art {
             },
             Self::MollyLaptop => Layout {
                 ground: [512.0, 1458.0],
-                scale: 0.680,
+                scale: 0.83,
                 hips_y: 1120.0,
                 neck: [468.0, 622.0],
                 bun: NO_BUN,
@@ -442,83 +373,6 @@ impl Art {
                     [457.0, 411.0, 35.0, 25.0, 574.0, 432.0, 30.0, 24.0],
                     [506.0, 520.0, 52.0, 14.0],
                 )),
-            },
-            Self::Chloe => Layout {
-                ground: [495.0, 1518.0],
-                scale: 1.0,
-                hips_y: 700.0,
-                neck: [555.0, 326.0],
-                bun: NO_BUN,
-                skin_color: [0.976, 0.742, 0.630],
-                eye_bias: [-0.28, -0.04],
-                wave_pivot: [0.0; 4],
-                face: Some((
-                    -0.291,
-                    [522.0, 184.0, 29.0, 21.0, 594.0, 155.0, 21.0, 20.5],
-                    [586.0, 228.0, 36.0, 11.0],
-                )),
-            },
-            Self::ChloeSit | Self::ChloeReadBook | Self::ChloeWorkLaptop => Layout {
-                ground: [512.0, 1454.0],
-                // Her own body is larger on these pictures, so that her head has the size it has when she stands.
-                scale: 0.704,
-                hips_y: 1155.0,
-                neck: [554.0, 691.0],
-                face: Some((
-                    -0.291,
-                    [507.1, 489.5, 41.2, 29.8, 609.3, 448.3, 29.8, 29.1],
-                    [598.0, 552.0, 51.1, 15.6],
-                )),
-                ..Self::Chloe.layout()
-            },
-            Self::ChloeSitWave => Layout {
-                wave_pivot: [782.0, 1078.0, 560.0, 1.0],
-                ..Self::ChloeSit.layout()
-            },
-            Self::ChloeListenMusic => Layout {
-                bun: NO_BUN,
-                eye_bias: [-0.22, -0.04],
-                face: Some((-0.288, [515.0, 194.0, 25.5, 18.0, 594.0, 164.0, 21.0, 18.0], [574.5, 239.4, 37.1, 11.3])),
-                ..Self::Chloe.layout()
-            },
-            Self::ChloeDragDangle | Self::ChloeScared => Layout {
-                eye_bias: [0.0, 0.0],
-                face: Some((
-                    -0.291,
-                    [521.5, 181.8, 22.0, 16.9, 595.6, 158.0, 20.3, 16.9],
-                    [575.0, 233.1, 25.3, 13.5],
-                )),
-                ..Self::Chloe.layout()
-            },
-            Self::ChloeFall => Layout {
-                ground: [505.0, 1504.0],
-                scale: 1.03,
-                neck: [600.0, 372.0],
-                eye_bias: [0.0, 0.0],
-                face: Some((
-                    -0.169,
-                    [575.7, 212.1, 21.3, 16.4, 649.7, 197.9, 19.7, 16.4],
-                    [621.1, 267.7, 24.6, 13.1],
-                )),
-                ..Self::Chloe.layout()
-            },
-            Self::ChloeLanded => Layout {
-                ground: [512.0, 1455.0],
-                scale: 0.704,
-                hips_y: 1069.0,
-                neck: [557.0, 605.0],
-                eye_bias: [0.0, 0.0],
-                face: Some((
-                    -0.291,
-                    [509.6, 400.0, 31.2, 24.0, 614.7, 366.2, 28.8, 24.0],
-                    [585.6, 472.8, 36.0, 19.2],
-                )),
-                ..Self::Chloe.layout()
-            },
-            Self::ChloeWave => Layout {
-                // Her elbow, and how far it is to her fingers.
-                wave_pivot: [720.0, 610.0, 440.0, 1.0],
-                ..Self::Chloe.layout()
             },
             Self::MollyLanded => Layout {
                 eye_bias: [0.0, 0.0],

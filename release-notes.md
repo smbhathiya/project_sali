@@ -14,12 +14,12 @@ Sali is a small desktop companion for Windows.
 
 ## New in this version
 
-- **Chloe is here,** beside Sali and Molly, in the same outfit in every pose.
-- **New moves for every girl:** a nap, a blown kiss, stars, a balloon, a party, snow, a workout, a sneeze and a bow. Sali also drinks coffee and giggles when you tickle her with the mouse.
+- **New moves for every girl:** a workout, a sneeze, a stretch and a bow. Sali also drinks coffee, dances, listens to music, and giggles when you tickle her with the mouse.
+- **She falls asleep** on the ground when nobody has needed her for four minutes. Point at her or talk to her, and she wakes up and stretches.
 - **Put her down gently** and she bows. Drop her and she still falls.
-- **Better looking girls:** smooth eyelids, cleaner hair and edges, the same size in every pose, and a smile that stays while she speaks.
+- **Better looking girls:** smooth eyelids, cleaner hair and edges, the same size in every pose, Molly as big as Sali, and a smile that stays while she speaks.
 - **Go online or offline.** A switch beside your name, under People. Offline, others see you as offline and can't send you anything, and you can still read your chats.
-- **Each companion has her own name to call:** "Hey Sali", "Hey Molly", "Hey Chloe" or "Hey Nova", whoever you chose.
+- **Each companion has her own name to call:** "Hey Sali", "Hey Molly" or "Hey Nova", whoever you chose.
 - **Replies reach everybody.** Some PCs could write to others but looked offline to them and got no answers, mostly because of their firewall. Now they do. Both PCs need this version.
 - **Old profiles leave the list.** People who are offline are listed only if you have messages with them, compared their safety code or blocked them.
 - **Delete a whole chat** with the bin at its top, or only clear the messages.
