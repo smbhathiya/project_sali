@@ -39,7 +39,7 @@ const SHOWCASE: [Action; 6] = [
 
 const IDLE_GAP: f64 = 13.0;
 const HOVER_WAVE_COOLDOWN: f64 = 3.6;
-const CHANGE: f64 = 0.32;
+const CHANGE: f64 = 0.28;
 /// Floaty cartoon gravity so her wind-blown falling animation is clearly visible all the way down!
 const GRAVITY: f32 = 1360.0;
 const MAX_FALL_SPEED: f32 = 960.0;
@@ -54,7 +54,7 @@ pub struct Avatar {
     action: Option<(Action, f64)>,
     last_action_end: f64,
     last_hover_wave: f64,
-    changing: Option<f64>,
+    changing: Option<(f64, Art, Art)>,
 
     /// Natural autonomous posture state: sitting is completely fine when clicked or hovered!
     seated: bool,
@@ -175,21 +175,23 @@ impl Avatar {
     pub fn body(&self) -> Vec2 {
         SCALE
             * match self.rig.art {
-                Art::Sit | Art::SitCozy | Art::SitWave => vec2(166.0, 268.0),
-                Art::Landed => vec2(194.0, 264.0),
-                Art::DragDangle => vec2(142.0, 386.0),
-                Art::Scared | Art::Fall => vec2(192.0, 354.0),
-                Art::Wave => vec2(158.0, 394.0),
-                _ => vec2(134.0, 394.0),
+                Art::Sit | Art::SitCozy | Art::SitWave => vec2(162.0, 256.0),
+                Art::Landed => vec2(206.0, 310.0),
+                Art::DragDangle => vec2(144.0, 398.0),
+                Art::Scared | Art::Fall => vec2(198.0, 365.0),
+                Art::Wave => vec2(162.0, 392.0),
+                _ => vec2(138.0, 392.0),
             }
     }
 
     pub fn mouth_above_feet(&self) -> f32 {
         SCALE
-            * if self.rig.art.is_sitting() || self.rig.art == Art::Landed {
-                167.0
+            * if self.rig.art.is_sitting() {
+                157.0
+            } else if self.rig.art == Art::Landed {
+                202.0
             } else {
-                303.0
+                302.0
             }
     }
 
@@ -656,34 +658,50 @@ impl Avatar {
             goal.art
         };
 
-        let stand_sit_change = self.rig.art.is_sitting() != desired_art.is_sitting()
-            && !matches!(
-                self.rig.art,
-                Art::Scared | Art::DragDangle | Art::Fall | Art::Landed
-            )
-            && !matches!(
-                desired_art,
-                Art::Scared | Art::DragDangle | Art::Fall | Art::Landed
-            );
-
-        if !stand_sit_change {
-            self.rig.art = desired_art;
-            self.changing = None;
-        } else if self.changing.is_none() {
-            self.changing = Some(now);
-        }
+        let aerial_or_impact = matches!(
+            self.rig.art,
+            Art::Scared | Art::DragDangle | Art::Fall
+        ) || matches!(
+            desired_art,
+            Art::Scared | Art::DragDangle | Art::Fall
+        );
 
         let mut shown = self.rig;
-        if let Some(start) = self.changing {
-            let t = (now - start) / CHANGE;
-            if t > 0.5 {
-                self.rig.art = desired_art;
-                shown.art = desired_art;
+        if aerial_or_impact {
+            self.rig.art = desired_art;
+            shown.art = desired_art;
+            self.changing = None;
+        } else {
+            match self.changing {
+                Some((start, from_art, to_art)) => {
+                    if desired_art.is_low() != to_art.is_low() {
+                        self.changing = Some((now, self.rig.art, desired_art));
+                    } else {
+                        self.changing = Some((start, from_art, desired_art));
+                    }
+                }
+                None => {
+                    if self.rig.art.is_low() != desired_art.is_low() {
+                        self.changing = Some((now, self.rig.art, desired_art));
+                    } else {
+                        self.rig.art = desired_art;
+                        shown.art = desired_art;
+                    }
+                }
             }
-            if t > 1.0 {
-                self.changing = None;
-            } else {
-                shown.stretch *= 1.0 - 0.26 * (t as f32 * PI).sin();
+
+            if let Some((start, from_art, to_art)) = self.changing {
+                let t = (now - start) / CHANGE;
+                if t >= 1.0 {
+                    self.rig.art = to_art;
+                    shown.art = to_art;
+                    self.changing = None;
+                } else {
+                    let current = if t < 0.5 { from_art } else { to_art };
+                    self.rig.art = current;
+                    shown.art = current;
+                    shown.stretch *= 1.0 - 0.14 * (t as f32 * PI).sin();
+                }
             }
         }
 

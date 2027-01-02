@@ -230,9 +230,9 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         if panicked {
             r.art = Art::Scared;
             r.lift = 24.0 + 11.0 * (time * 13.5).sin() + pull_up.max(0.0) * 16.0;
-            r.lean = (swing * 0.062 + 0.015 * (time * 17.0).sin()).clamp(-0.076, 0.076);
-            r.hip = swing * 24.0 + 18.0 * (time * 15.0).sin();
-            r.shift = 4.0 * (time * 24.0).sin();
+            r.lean = (swing * 0.058 + 0.014 * (time * 17.0).sin()).clamp(-0.070, 0.070);
+            r.hip = swing * 22.0 + 16.0 * (time * 15.0).sin();
+            r.shift = 3.5 * (time * 24.0).sin();
             r.tilt = -swing * 0.14 + 0.09 * (time * 13.0).cos();
             r.stretch = 1.0 + pull_up * 0.010 + 0.005 * (time * 16.0).sin();
             r.look = [
@@ -247,11 +247,11 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         } else {
             // Held suspended by her stretched sweater collar, swinging softly like a kitten!
             r.art = Art::DragDangle;
-            r.lift = 18.0 + 6.0 * (time * 4.2).sin();
+            r.lift = 16.0 + 5.0 * (time * 4.2).sin();
             r.lean = (swing * 0.056 + 0.010 * (time * 3.6).sin()).clamp(-0.074, 0.074);
             r.hip = swing * 22.0 + 7.0 * (time * 4.8).sin();
             r.tilt = -swing * 0.11 + 0.05 * (time * 3.6).cos();
-            r.stretch = 1.008 + pull_up * 0.010;
+            r.stretch = 1.006 + pull_up * 0.010;
             r.look = [
                 (vx / 380.0).tanh() * 0.45,
                 (0.18 + vy / 1200.0).clamp(-0.35, 0.42),
@@ -271,11 +271,11 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         let drift = (-vx / 480.0).tanh();
         r.art = Art::Fall;
         r.lift = 10.0;
-        r.stretch = 1.0 + fall * 0.016;
-        r.lean = (drift * 0.048 + 0.016 * (time * 19.0).sin()).clamp(-0.072, 0.072);
-        r.hip = drift * 18.0 + 16.0 * (time * 18.0).sin();
-        r.shift = 3.5 * (time * 22.0).cos();
-        r.tilt = -drift * 0.12 + 0.08 * (time * 15.0).sin();
+        r.stretch = 1.0 + fall * 0.014;
+        r.lean = (drift * 0.016 + 0.007 * (time * 19.0).sin()).clamp(-0.023, 0.023);
+        r.hip = drift * 7.0 + 6.0 * (time * 18.0).sin();
+        r.shift = 2.0 * (time * 22.0).cos();
+        r.tilt = -drift * 0.11 + 0.07 * (time * 15.0).sin();
         r.look = [(vx / 450.0).tanh() * 0.45, 0.38];
         r.head_look = [r.look[0], 0.30];
         r.talk = 0.0;
@@ -293,14 +293,14 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
     {
         let daze = 1.0 - smooth((t - 0.85) / 0.75);
         r.art = if t < 0.08 { Art::Fall } else { Art::Landed };
-        r.lift = 16.0 * impact * bump(t, 0.12, 0.38);
-        r.stretch = 1.0 - 0.19 * bump(t, -0.08, 0.22) - 0.06 * bump(t, 0.38, 0.62);
-        r.tilt = 0.15 * (t * 7.5).sin() * daze;
-        r.lean = 0.024 * (t * 7.5).cos() * daze;
+        r.lift = 14.0 * impact * bump(t, 0.12, 0.38);
+        r.stretch = 1.0 - 0.11 * bump(t, -0.08, 0.22) - 0.04 * bump(t, 0.38, 0.62);
+        r.tilt = 0.14 * (t * 7.5).sin() * daze;
+        r.lean = 0.018 * (t * 7.5).cos() * daze;
         r.look = [0.52 * (t * 9.0).cos() * daze, 0.30 * (t * 9.0).sin() * daze];
         r.head_look = [0.38 * (t * 7.5).sin() * daze, 0.14 * daze];
         r.blink = bump(t, 0.10, 0.46).max(bump(t, 1.05, 1.35));
-        r.talk = 0.0; // Landed pose already has a startled open "oof!" mouth
+        r.talk = 0.0;
         r.smile = 0.0;
         r.brow = 0.0;
         r.blush = 0.85;
@@ -314,10 +314,10 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
             (t, impact.clamp(0.35, 1.25))
         };
         r.art = stand_art;
-        r.lift = 30.0 * amp * bump(t, 0.20, 0.58);
-        r.stretch = (1.0 - 0.14 * amp * bump(t, 0.0, 0.24) + 0.036 * amp * bump(t, 0.22, 0.58)
-            - 0.042 * amp * bump(t, 0.58, 0.86))
-        .clamp(0.82, 1.06);
+        r.lift = 28.0 * amp * bump(t, 0.20, 0.58);
+        r.stretch = (1.0 - 0.10 * amp * bump(t, 0.0, 0.24) + 0.03 * amp * bump(t, 0.22, 0.58)
+            - 0.035 * amp * bump(t, 0.58, 0.86))
+        .clamp(0.86, 1.05);
         let glance = (t * TAU / 0.95).sin() * (1.0 - smooth(t / 1.1));
         r.look = [glance * 0.55, -0.08 * bump(t, 0.2, 0.8)];
         r.head_look = [glance * 0.72, -0.08];
@@ -361,7 +361,6 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         r.smile = 0.38;
         r.blush = 0.32;
     } else if mood.listening {
-        // Attentively leaning in slightly while listening to your voice.
         r.tilt += 0.075 + (time * 1.4).sin() * 0.025;
         r.brow = 0.48;
         r.smile = 0.42;
@@ -406,7 +405,7 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
                     10.0 * bump(t, 0.12, 0.55)
                 };
             }
-            r.stretch = 1.0 + 0.018 * env;
+            r.stretch = 1.0 + 0.015 * env;
             r.tilt = 0.11 * (t * 4.8).sin() * env;
             r.hip = (if mood.resting { 6.0 } else { 14.0 }) * (t * 4.8).sin() * env;
             r.smile = 0.94 * env + 0.22 * (1.0 - env);
@@ -442,7 +441,7 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
             r.hip = 25.0 * side * settle;
             r.lean = side * 0.046 * settle;
             r.tilt = -side * 0.135 * settle;
-            r.stretch = 1.0 - 0.052 * (beat * 2.0).cos().max(0.0) * settle + 0.02 * settle;
+            r.stretch = 1.0 - 0.045 * (beat * 2.0).cos().max(0.0) * settle + 0.018 * settle;
             r.lift = 28.0 * (beat * 2.0 + PI).cos().max(0.0) * settle;
             r.look = [side * 0.50 * settle, -0.05];
             r.head_look = [side * 0.75 * settle, -0.06];
@@ -455,8 +454,8 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
             r.art = stand_art;
             let air = ((t - 0.24) / 0.62).clamp(0.0, 1.0);
             r.lift = 4.0 * air * (1.0 - air) * 92.0;
-            r.stretch = 1.0 - 0.15 * bump(t, 0.0, 0.30) - 0.11 * bump(t, 0.84, 1.18)
-                + 0.03 * bump(t, 0.24, 0.72);
+            r.stretch = 1.0 - 0.11 * bump(t, 0.0, 0.30) - 0.08 * bump(t, 0.84, 1.18)
+                + 0.025 * bump(t, 0.24, 0.72);
             r.look[1] = -0.36 * bump(t, 0.12, 0.95);
             r.head_look[1] = -0.45 * bump(t, 0.12, 0.95);
             r.smile = 0.86;
@@ -474,7 +473,7 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         }
         Action::Stretch => {
             let up = bump(t, 0.0, 2.6);
-            r.stretch = 1.0 + 0.052 * up;
+            r.stretch = 1.0 + 0.045 * up;
             r.lean = 0.028 * (t * 2.4).sin() * up;
             r.hip = -10.0 * (t * 2.4).sin() * up;
             r.tilt = -0.105 * up;

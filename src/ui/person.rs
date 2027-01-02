@@ -61,6 +61,10 @@ impl Art {
         matches!(self, Self::Sit | Self::SitCozy | Self::SitWave)
     }
 
+    pub fn is_low(self) -> bool {
+        matches!(self, Self::Sit | Self::SitCozy | Self::SitWave | Self::Landed)
+    }
+
     fn png(self) -> &'static [u8] {
         match self {
             Self::Stand => include_bytes!("../../assets/stand.png"),
@@ -126,7 +130,7 @@ impl Art {
             },
             Self::Sit => Layout {
                 ground: [512.0, 1456.0],
-                scale: 0.74,
+                scale: 0.695,
                 hips_y: 1170.0,
                 neck: [500.0, 685.0],
                 bun: [485.0, 155.0, 145.0],
@@ -141,7 +145,7 @@ impl Art {
             },
             Self::SitCozy => Layout {
                 ground: [515.0, 1460.0],
-                scale: 0.72,
+                scale: 0.705,
                 hips_y: 1180.0,
                 neck: [472.0, 675.0],
                 bun: [555.0, 155.0, 150.0],
@@ -156,7 +160,7 @@ impl Art {
             },
             Self::SitWave => Layout {
                 ground: [512.0, 1456.0],
-                scale: 0.74,
+                scale: 0.695,
                 hips_y: 1170.0,
                 neck: [500.0, 685.0],
                 bun: [485.0, 155.0, 145.0],
@@ -182,7 +186,7 @@ impl Art {
             },
             Self::DragDangle => Layout {
                 ground: [512.0, 1490.0],
-                scale: 0.94,
+                scale: 1.045,
                 hips_y: 865.0,
                 neck: [535.0, 475.0],
                 bun: [415.0, 118.0, 130.0],
@@ -197,7 +201,7 @@ impl Art {
             },
             Self::Scared => Layout {
                 ground: [514.0, 1465.0],
-                scale: 0.95,
+                scale: 0.985,
                 hips_y: 885.0,
                 neck: [518.0, 520.0],
                 bun: [435.0, 145.0, 130.0],
@@ -212,7 +216,7 @@ impl Art {
             },
             Self::Fall => Layout {
                 ground: [525.0, 1480.0],
-                scale: 0.94,
+                scale: 1.015,
                 hips_y: 900.0,
                 neck: [520.0, 575.0],
                 bun: [435.0, 185.0, 145.0],
@@ -227,7 +231,7 @@ impl Art {
             },
             Self::Landed => Layout {
                 ground: [512.0, 1454.0],
-                scale: 0.74,
+                scale: 0.87,
                 hips_y: 1120.0,
                 neck: [498.0, 635.0],
                 bun: [455.0, 175.0, 140.0],

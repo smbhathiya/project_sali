@@ -63,14 +63,25 @@ vec4 sali(vec2 p) {
     // Planted-feet contrapposto hip weight shift + upper-body lean.
     float up = clamp(p.y / 1480.0, 0.0, 1.0);
     float hip_curve = sin(clamp(p.y / 1320.0, 0.0, 1.0) * 3.14159265);
-    float stand_mask = smoothstep(0.75, 0.95, scale);
+    float stand_mask = smoothstep(0.88, 0.97, scale);
     p.x -= hip * hip_curve * hip_curve * mix(0.22, 1.0, stand_mask);
     p.x -= lean * 1480.0 * up * sqrt(up);
 
-    // Volume-preserving squash & stretch + 3D cylindrical foreshortening on spins.
-    p.y /= stretch;
+    // Leg & torso squash-and-stretch with C1-continuous collar ramp so her 3D head, face & eyes
+    // ride smoothly on her neck while keeping an exact 1:1 rigid aspect ratio & physical size.
+    float s_stretch = max(stretch, 0.5);
+    float neck_h = (ground.y - neck.y) * scale;
+    float ya = max(neck_h * s_stretch - 105.0, 20.0);
+    float yb = max(neck_h * s_stretch + 5.0, ya + 40.0);
+    float span = yb - ya;
+    float inv_s = 1.0 / s_stretch;
+    float u_mid = clamp(p.y - ya, 0.0, span);
+    p.y = min(p.y, ya) * inv_s
+        + u_mid * (inv_s + (1.0 - inv_s) * 0.5 * u_mid / span)
+        + max(p.y - yb, 0.0);
+    float x_squash = mix(pow(s_stretch, 0.35), 1.0, smoothstep(ya, yb, p.y));
     float persp = 1.0 + 0.00028 * p.x * turn_sin;
-    p.x = p.x * sqrt(stretch) / turn * persp;
+    p.x = p.x * x_squash / turn * persp;
 
     vec2 q = ground + vec2(p.x, -p.y) / scale;
 
@@ -287,7 +298,7 @@ void main() {
     vec2 p = vec2(uv.x * half_view.x, (uv.y + 1.0) * half_view.y - 14.0);
     vec4 c = sali(p);
     // Soft ambient-occlusion contact shadow on the floor (fades out as she is lifted into the air).
-    float wide = mix(1.0, 1.42, scale < 0.9 ? 1.0 : 0.0);
+    float wide = mix(1.0, 1.42, smoothstep(0.95, 0.85, scale));
     vec2 s = (p - vec2(shift + hip * 0.15, 6.0)) / vec2(205.0 * wide, 16.0);
     float shadow = 0.40 * ground_shadow * exp(-dot(s, s) * 1.55) / (1.0 + lift * 0.022);
     color = c + vec4(0.0, 0.0, 0.0, shadow) * (1.0 - c.a);
