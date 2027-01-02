@@ -18,6 +18,7 @@ mod notice;
 mod people;
 mod person;
 mod profile;
+mod props;
 mod update;
 pub mod talk;
 mod theme;
@@ -89,9 +90,9 @@ fn avatar_file() -> Option<PathBuf> {
 
 fn read_avatar_mode(file: &Path) -> AvatarMode {
     match std::fs::read_to_string(file).unwrap_or_default().trim() {
-        "girl" => AvatarMode::Girl(Character::Sali),
+        // Sali stands in for Maya, who was here before.
+        "girl" | "maya" => AvatarMode::Girl(Character::Sali),
         "molly" | "lily" => AvatarMode::Girl(Character::Molly),
-        "maya" => AvatarMode::Girl(Character::Maya),
         "chloe" => AvatarMode::Girl(Character::Chloe),
         _ => AvatarMode::Liquid,
     }
@@ -105,7 +106,6 @@ fn write_avatar_mode(file: &Path, mode: AvatarMode) -> std::io::Result<()> {
         AvatarMode::Liquid => "liquid",
         AvatarMode::Girl(Character::Sali) => "girl",
         AvatarMode::Girl(Character::Molly) => "molly",
-        AvatarMode::Girl(Character::Maya) => "maya",
         AvatarMode::Girl(Character::Chloe) => "chloe",
     };
     std::fs::write(file, tag)
@@ -1461,7 +1461,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("Sali").join("avatar.txt");
         assert_eq!(read_avatar_mode(&file), AvatarMode::Liquid);
-        for mode in [Character::Sali, Character::Molly, Character::Maya, Character::Chloe]
+        for mode in [Character::Sali, Character::Molly, Character::Chloe]
             .map(AvatarMode::Girl)
             .into_iter()
             .chain([AvatarMode::Liquid])
@@ -1469,6 +1469,8 @@ mod tests {
             write_avatar_mode(&file, mode).unwrap();
             assert_eq!(read_avatar_mode(&file), mode);
         }
+        std::fs::write(&file, "maya").unwrap();
+        assert_eq!(read_avatar_mode(&file), AvatarMode::Girl(Character::Sali));
     }
 
     #[test]

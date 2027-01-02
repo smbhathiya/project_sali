@@ -4,6 +4,7 @@
 
 use super::acting::{Action, Mood, Rig, landing_time, pose};
 use super::person::{Art, Character, Person};
+use super::props::{self, Place};
 use super::theme::{self, bold};
 use crate::windows;
 use eframe::egui::{
@@ -23,102 +24,136 @@ pub const EDGE: f32 = 65.0 * SCALE;
 pub const SIZES: std::ops::RangeInclusive<f32> = 0.6..=1.6;
 
 /// Small, natural idle micro-actions & cozy hobbies for Sali.
-const SALI_IDLES: [Action; 10] = [
+const SALI_IDLES: [Action; 18] = [
     Action::Wave,
     Action::Groove,
     Action::ReadBook,
+    Action::Coffee,
     Action::Giggle,
+    Action::Stars,
     Action::ListenMusic,
     Action::Walk,
+    Action::Sneeze,
+    Action::Balloon,
     Action::WorkLaptop,
+    Action::Tickle,
     Action::Dance,
     Action::Pose,
+    Action::Snow,
+    Action::Kiss,
     Action::Daydream,
+    Action::Nap,
 ];
 /// Breezy, artistic idle rhythm tailored for Molly.
-const MOLLY_IDLES: [Action; 9] = [
+const MOLLY_IDLES: [Action; 16] = [
     Action::Sway,
     Action::ListenMusic,
     Action::Wave,
+    Action::Snow,
     Action::ReadBook,
     Action::Dance,
+    Action::Stars,
     Action::Walk,
     Action::Daydream,
+    Action::Bow,
     Action::WorkLaptop,
     Action::Groove,
-];
-/// Cute cat-sweater idle rhythm tailored for Maya (wave, K-pop dance, pose, shy, giggle, walk!).
-const MAYA_IDLES: [Action; 9] = [
-    Action::Wave,
-    Action::Dance,
-    Action::Shy,
-    Action::Giggle,
-    Action::Walk,
-    Action::Pose,
-    Action::Cheer,
-    Action::Groove,
-    Action::Daydream,
+    Action::Balloon,
+    Action::Kiss,
+    Action::Nap,
+    Action::Sneeze,
 ];
 /// Upbeat, sunny summer-girl idle rhythm tailored for Chloe (walking, sassy dance, posing, grooving!).
-const CHLOE_IDLES: [Action; 9] = [
+const CHLOE_IDLES: [Action; 20] = [
     Action::Dance,
     Action::Walk,
+    Action::Wave,
+    Action::Balloon,
     Action::Pose,
+    Action::Workout,
+    Action::Kiss,
+    Action::Stars,
     Action::Groove,
+    Action::ListenMusic,
     Action::Giggle,
+    Action::Snow,
+    Action::Party,
     Action::Cheer,
+    Action::Bow,
+    Action::ReadBook,
     Action::Twirl,
     Action::Jump,
+    Action::WorkLaptop,
     Action::Daydream,
 ];
 /// Fun active showcase moves triggered on right-click (Sali).
-const SALI_SHOWCASE: [Action; 10] = [
+const SALI_SHOWCASE: [Action; 21] = [
     Action::Dance,
+    Action::Kiss,
     Action::ListenMusic,
+    Action::Coffee,
+    Action::Stars,
     Action::ReadBook,
+    Action::Party,
+    Action::Balloon,
     Action::WorkLaptop,
     Action::Groove,
+    Action::Bow,
     Action::Walk,
     Action::Pose,
+    Action::Tickle,
+    Action::Snow,
+    Action::Workout,
     Action::Giggle,
     Action::Wave,
+    Action::Sneeze,
     Action::Cheer,
+    Action::Nap,
 ];
 /// Character-matched showcase order for Molly.
-const MOLLY_SHOWCASE: [Action; 9] = [
+const MOLLY_SHOWCASE: [Action; 18] = [
     Action::Dance,
     Action::ListenMusic,
+    Action::Stars,
     Action::ReadBook,
+    Action::Balloon,
     Action::WorkLaptop,
+    Action::Kiss,
     Action::Groove,
+    Action::Bow,
     Action::Walk,
     Action::Wave,
+    Action::Party,
+    Action::Snow,
     Action::Daydream,
+    Action::Sneeze,
     Action::Cheer,
-];
-/// Character-matched showcase order for Maya.
-const MAYA_SHOWCASE: [Action; 9] = [
-    Action::Dance,
-    Action::Wave,
-    Action::Pose,
-    Action::Shy,
-    Action::Giggle,
-    Action::Walk,
-    Action::Groove,
-    Action::Cheer,
-    Action::Twirl,
+    Action::Workout,
+    Action::Nap,
 ];
 /// Character-matched showcase order for Chloe.
-const CHLOE_SHOWCASE: [Action; 9] = [
+const CHLOE_SHOWCASE: [Action; 21] = [
     Action::Dance,
+    Action::Party,
     Action::Walk,
+    Action::Workout,
+    Action::Stars,
     Action::Pose,
+    Action::Kiss,
     Action::Groove,
+    Action::ListenMusic,
+    Action::Balloon,
     Action::Giggle,
     Action::Cheer,
     Action::Twirl,
+    Action::Bow,
     Action::Jump,
+    Action::ReadBook,
     Action::Greet,
+    Action::Snow,
+    Action::WorkLaptop,
+    Action::Sneeze,
+    Action::Nap,
 ];
 
 const IDLE_GAP: f64 = 7.5;
@@ -127,6 +162,14 @@ const CHANGE: f64 = 0.28;
 /// Floaty cartoon gravity so her wind-blown falling animation is clearly visible all the way down!
 const GRAVITY: f32 = 1360.0;
 const MAX_FALL_SPEED: f32 = 960.0;
+/// How fast she comes down when you let her go just above the floor.
+const GENTLE_SPEED: f32 = 190.0;
+
+/// Whether you put her down, `height` above the floor, or dropped her.
+fn is_gentle(height: f32, speed: f32) -> bool {
+    height < 110.0 && speed < 420.0
+}
+
 const BLINK_GAPS: [f64; 6] = [3.4, 4.9, 2.7, 5.6, 3.8, 4.3];
 
 pub struct Avatar {
@@ -141,6 +184,7 @@ pub struct Avatar {
     action: Option<(Action, f64)>,
     last_action_end: f64,
     last_hover_wave: f64,
+    hovers: usize,
     changing: Option<(f64, Art, Art)>,
 
     /// Natural autonomous posture state: sitting is completely fine when clicked or hovered!
@@ -173,6 +217,8 @@ pub struct Avatar {
     swing_vel: f32,
 
     falling: bool,
+    /// You put her down instead of dropping her.
+    gently: bool,
     fall_pos: Pos2,
     fall_vel: [f32; 2],
     landed: Option<(f64, f32)>,
@@ -196,6 +242,7 @@ impl Default for Avatar {
             action: None,
             last_action_end: 0.0,
             last_hover_wave: -10.0,
+            hovers: 0,
             changing: None,
             seated: false,
             alt_pose: false,
@@ -222,6 +269,7 @@ impl Default for Avatar {
             swing: 0.0,
             swing_vel: 0.0,
             falling: false,
+            gently: false,
             fall_pos: Pos2::ZERO,
             fall_vel: [0.0; 2],
             landed: None,
@@ -245,7 +293,7 @@ impl Avatar {
         if action.requires_standing() {
             self.seated = false;
             self.next_posture_shift = now + 26.0;
-        } else if action.requires_sitting() && self.character.can_sit() {
+        } else if action.requires_sitting() {
             self.seated = true;
             self.next_posture_shift = now + 38.0;
         }
@@ -258,7 +306,6 @@ impl Avatar {
         let list: &[Action] = match self.character {
             Character::Sali => &SALI_IDLES,
             Character::Molly => &MOLLY_IDLES,
-            Character::Maya => &MAYA_IDLES,
             Character::Chloe => &CHLOE_IDLES,
         };
         list[(self.idle_turn - 1) % list.len()]
@@ -269,7 +316,6 @@ impl Avatar {
         let list: &[Action] = match self.character {
             Character::Sali => &SALI_SHOWCASE,
             Character::Molly => &MOLLY_SHOWCASE,
-            Character::Maya => &MAYA_SHOWCASE,
             Character::Chloe => &CHLOE_SHOWCASE,
         };
         list[(self.showcase_turn - 1) % list.len()]
@@ -294,30 +340,31 @@ impl Avatar {
 
     pub fn body(&self) -> Vec2 {
         self.scale()
-            * match self.art() {
-                Art::Sit | Art::SitCozy | Art::SitWave => vec2(162.0, 256.0),
-                Art::ReadBook | Art::WorkLaptop => vec2(178.0, 286.0),
+            * match self.art().shape() {
+                Art::Sit | Art::SitCozy | Art::SitWave => vec2(200.0, 318.0),
+                Art::ReadBook | Art::WorkLaptop | Art::Coffee | Art::CoffeeSip => vec2(178.0, 286.0),
                 Art::MollySit | Art::MollySketch | Art::MollyLaptop => vec2(176.0, 252.0),
+                Art::MollyLanded => vec2(176.0, 252.0),
                 Art::Landed => vec2(206.0, 310.0),
                 Art::DragDangle => vec2(144.0, 398.0),
-                Art::Scared | Art::Fall | Art::MollyScared | Art::MollyFall | Art::MayaScared => {
+                Art::Scared | Art::Fall | Art::MollyScared | Art::MollyFall => {
                     vec2(198.0, 365.0)
                 }
-                Art::Wave | Art::MollyWave | Art::MayaWave => vec2(162.0, 392.0),
+                Art::Wave | Art::MollyWave => vec2(162.0, 392.0),
                 Art::ListenMusic => vec2(150.0, 404.0),
-                Art::Molly | Art::MollyMusic | Art::Maya | Art::Chloe => vec2(144.0, 392.0),
+                Art::Molly | Art::MollyMusic | Art::Chloe => vec2(144.0, 392.0),
                 _ => vec2(138.0, 392.0),
             }
     }
 
     pub fn mouth_above_feet(&self) -> f32 {
         self.scale()
-            * match self.art() {
-                Art::Sit | Art::SitCozy | Art::SitWave => 157.0,
-                Art::ReadBook | Art::WorkLaptop => 180.0,
-                Art::MollySit | Art::MollySketch | Art::MollyLaptop => 170.0,
+            * match self.art().shape() {
+                Art::Sit | Art::SitCozy | Art::SitWave => 196.0,
+                Art::ReadBook | Art::WorkLaptop | Art::Coffee | Art::CoffeeSip => 180.0,
+                Art::MollySit | Art::MollyLanded | Art::MollySketch | Art::MollyLaptop => 170.0,
                 Art::Landed => 202.0,
-                Art::Molly | Art::MollyWave | Art::MollyMusic | Art::Maya | Art::Chloe => 332.0,
+                Art::Molly | Art::MollyWave | Art::MollyMusic | Art::Chloe => 332.0,
                 _ => 302.0,
             }
     }
@@ -567,7 +614,9 @@ impl Avatar {
 
                 if drop_at.y < floor_y - 3.0 {
                     self.falling = true;
-                    self.rig.art = Art::Fall;
+                    let speed = self.drag_vel[0].hypot(self.drag_vel[1]);
+                    self.gently = is_gentle((floor_y - drop_at.y) / self.zoom, speed);
+                    self.rig.art = if self.gently { Art::DragDangle } else { Art::Fall };
                     self.fall_pos = pos2(clamped_x, drop_at.y);
                     // Clamp initial downward speed so she visibly falls through the air instead
                     // of flashing instantaneously to the bottom!
@@ -580,9 +629,7 @@ impl Avatar {
                     self.rig.art = Art::Stand;
                     ui.ctx()
                         .send_viewport_cmd(ViewportCommand::OuterPosition(on_floor));
-                    self.landed = Some((now, 0.40));
-                    self.blink_step = 4;
-                    self.next_blink = now + 0.05;
+                    self.play(Action::Bow, now);
                 }
                 self.drag_vel = [0.0; 2];
                 self.swing = 0.0;
@@ -594,7 +641,11 @@ impl Avatar {
             let min_x = scr.left() - self.edge();
             let max_x = (scr.right() - self.size().x + self.edge()).max(min_x);
 
-            self.fall_vel[1] = (self.fall_vel[1] + GRAVITY * dt).min(MAX_FALL_SPEED);
+            self.fall_vel[1] = if self.gently {
+                GENTLE_SPEED
+            } else {
+                (self.fall_vel[1] + GRAVITY * dt).min(MAX_FALL_SPEED)
+            };
             self.fall_vel[0] *= (-dt * 2.8).exp();
             self.fall_pos.x = (self.fall_pos.x + self.fall_vel[0] * dt).clamp(min_x, max_x);
             self.fall_pos.y += self.fall_vel[1] * dt;
@@ -602,14 +653,19 @@ impl Avatar {
             if self.fall_pos.y >= floor_y {
                 self.fall_pos.y = floor_y;
                 self.falling = false;
-                // Any noticeable drop triggers the dedicated splayed-legs `Art::Landed` crash pose!
-                let impact = (self.fall_vel[1] / 620.0).clamp(0.55, 1.30);
-                self.landed = Some((now, impact));
-                self.seated = false;
-                self.next_posture_shift = now + 24.0;
-                self.hair_vel[1] += 5.5 * impact;
-                self.blink_step = 4;
-                self.next_blink = now + 0.04;
+                if self.gently {
+                    // On her feet, with a thank-you.
+                    self.play(Action::Bow, now);
+                } else {
+                    // Any noticeable drop triggers the dedicated splayed-legs `Art::Landed` crash pose!
+                    let impact = (self.fall_vel[1] / 620.0).clamp(0.55, 1.30);
+                    self.landed = Some((now, impact));
+                    self.seated = false;
+                    self.next_posture_shift = now + 24.0;
+                    self.hair_vel[1] += 5.5 * impact;
+                    self.blink_step = 4;
+                    self.next_blink = now + 0.04;
+                }
             }
             ui.ctx()
                 .send_viewport_cmd(ViewportCommand::OuterPosition(self.fall_pos));
@@ -714,6 +770,9 @@ impl Avatar {
 
         if self.carrying {
             mood.carrying = Some((self.drag_vel, self.swing, self.carry_panicked));
+        } else if self.falling && self.gently {
+            // Still held, until her feet are on the floor.
+            mood.carrying = Some(([0.0; 2], 0.0, false));
         } else if self.falling {
             mood.falling = Some(self.fall_vel);
         }
@@ -772,7 +831,6 @@ impl Avatar {
                 self.next_posture_shift = now + if self.seated { 36.0 } else { 22.0 };
             }
         }
-        self.seated &= self.character.can_sit();
         mood.character = self.character;
         mood.resting = self.seated;
         mood.alt_pose = self.alt_pose;
@@ -785,12 +843,9 @@ impl Avatar {
         } else if self.action.is_none() && !busy {
             if hovered && !self.hovered && now - self.last_hover_wave > HOVER_WAVE_COOLDOWN {
                 self.last_hover_wave = now;
-                let greet = if self.character == Character::Chloe {
-                    Action::Greet
-                } else {
-                    Action::Wave
-                };
-                self.play(greet, now);
+                self.hovers += 1;
+                let tickles = self.character == Character::Sali && self.hovers.is_multiple_of(3);
+                self.play(if tickles { Action::Tickle } else { Action::Wave }, now);
             } else if !mood.sleepy && now - self.last_action_end > IDLE_GAP {
                 let action = self.next_small_idle();
                 self.play(action, now);
@@ -879,36 +934,25 @@ impl Avatar {
             ui.painter().add(person.paint(rect, scale, shown));
         }
 
+        if let Some((action, t)) = playing {
+            let feet = rect.center_bottom() - vec2(0.0, 3.0 * self.scale());
+            let place = Place {
+                mouth: feet - vec2(0.0, self.mouth_above_feet()),
+                top: feet - vec2(0.0, self.body().y - 8.0 * self.scale()),
+                feet,
+                scale: self.scale(),
+            };
+            props::draw(ui.painter(), action, t, &place);
+        }
+
         if self.carrying {
             self.emote(ui, rect, if self.carry_panicked { "!!" } else { "?!" }, now);
-        } else if self.falling {
+        } else if self.falling && !self.gently {
             self.emote(ui, rect, "!!", now);
         } else if mood.asking {
             self.bubble(ui, rect, "!");
         } else if mood.thinking {
             self.bubble(ui, rect, ["·", "··", "···"][(now * 2.5) as usize % 3]);
-        } else if mood.patting > 0.2
-            || matches!(
-                self.action,
-                Some((Action::Shy | Action::Cheer | Action::Giggle | Action::Pose, _))
-            )
-        {
-            self.emote(ui, rect, "♥", now);
-        } else if matches!(
-            self.action,
-            Some((
-                Action::ListenMusic | Action::Dance | Action::Groove | Action::Sway | Action::Twirl,
-                _
-            ))
-        ) {
-            let note = if matches!(self.action, Some((Action::ListenMusic, _)))
-                && ((now * 1.4) as usize).is_multiple_of(2)
-            {
-                "♫"
-            } else {
-                "♪"
-            };
-            self.emote(ui, rect, note, now);
         } else if mood.landing.is_some_and(|(t, imp)| imp > 0.48 && t < 1.55) {
             self.emote(ui, rect, "?!", now);
         }
@@ -1210,10 +1254,9 @@ mod tests {
     }
 
     #[test]
-    fn molly_uses_her_own_character_poses() {
+    fn each_girl_uses_her_own_pictures() {
         let mut avatar = Avatar::default();
         avatar.character = Character::Molly;
-        assert!(avatar.character.can_sit());
         for (logical, expected) in [
             (Art::Stand, Art::Molly),
             (Art::Wave, Art::MollyWave),
@@ -1230,18 +1273,26 @@ mod tests {
             assert!(body.x < SIZE.x && body.y < SIZE.y - 20.0, "{expected:?}");
         }
 
-        avatar.character = Character::Maya;
+        avatar.character = Character::Chloe;
         for (logical, expected) in [
-            (Art::Stand, Art::Maya),
-            (Art::Wave, Art::MayaWave),
-            (Art::Scared, Art::MayaScared),
-            (Art::Fall, Art::MayaScared),
+            (Art::Stand, Art::Chloe),
+            (Art::Wave, Art::ChloeWave),
+            (Art::Scared, Art::ChloeScared),
+            (Art::Fall, Art::ChloeFall),
+            (Art::Sit, Art::ChloeSit),
         ] {
             avatar.rig.art = logical;
             assert_eq!(avatar.art(), expected, "{logical:?}");
             let body = avatar.body();
             assert!(body.x < SIZE.x && body.y < SIZE.y - 20.0, "{expected:?}");
         }
+    }
+
+    #[test]
+    fn putting_her_down_is_not_dropping_her() {
+        assert!(is_gentle(0.0, 0.0) && is_gentle(80.0, 200.0));
+        assert!(!is_gentle(300.0, 0.0), "from high up she falls");
+        assert!(!is_gentle(60.0, 900.0), "thrown");
     }
 
     #[test]

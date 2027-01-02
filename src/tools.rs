@@ -49,7 +49,7 @@ pub type Jobs = Arc<Mutex<Vec<(Job, Sender<Result<String, String>>)>>>;
 pub fn definitions() -> Value {
     let none = json!({"type": "object", "properties": {}});
     let ids: Vec<_> = CATEGORIES.iter().map(|c| c.id).collect();
-    let moves = Action::ALL.map(|(_, name)| name);
+    let moves: Vec<_> = Action::ALL.iter().map(|(_, name)| *name).collect();
     json!([
         {"name": NAMES[0], "inputSchema": none,
          "description": "Current CPU, memory, disk and network use of the user's PC."},

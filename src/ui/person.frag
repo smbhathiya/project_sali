@@ -1,6 +1,6 @@
 #version 330
 // Brings Sali's 3D character artwork to life with 2.5D depth parallax, anatomical breathing,
-// contrapposto hip sway, spring hair physics, brow expressions, 3D shaded eyelids, wet eye
+// contrapposto hip sway, spring hair physics, brow expressions, soft eyelids, wet eye
 // reflections and vowel-shaped lip-sync — all in a single lightweight pass (1 texture lookup).
 // Picture positions are in pixels of the 1024 x 1536 reference space, y downwards.
 precision highp float;
@@ -16,7 +16,6 @@ uniform float scale;        // size of this picture compared with the standing o
 uniform float hips_y;       // waist / pelvis height in art pixels
 uniform vec2 neck;          // neck pivot in art pixels
 uniform vec3 bun;           // messy hair bun: centre (x, y) and radius (z)
-uniform vec3 skin_color;    // sampled warm skin tone for 3D shaded eyelids
 
 uniform float shift;        // whole-body step to the side
 uniform float hip;          // contrapposto hip sway (feet remain planted)
@@ -159,11 +158,11 @@ vec4 sali(vec2 p) {
     vec4 mouth_color = vec4(0.0);
     float corneal_glint = 0.0;
     float cheek_blush = 0.0;
-    float lid_crease = 0.0;
+    float lid = 0.0;
+    vec3 lid_rgb = vec3(0.0);
+    float lash = 0.0;
 
-    // Realistic 2.5D eyes: parallel converged foveal iris glide, wet corneal glint, and true
-    // UV-warped upper-eyelid descent (stretches her actual 3D-lit upper-lid skin & bangs smoothly
-    // across the eye during blinks — zero flat sticker ovals, zero skin painted over hair!).
+    // Eyes: the irises follow `look`, with a wet glint, and the lids close over them.
     for (int i = 0; i < 2; i++) {
         vec2 e = apply_rot(straight_cs, q - eyes[i].xy) / eyes[i].zw;
         float r = dot(e, e);
@@ -190,39 +189,63 @@ vec4 sali(vec2 p) {
             q -= apply_rot(back_cs, eye_shift * eyes[i].zw) * (inside * inside);
         }
 
-        // Real UV-warped upper-eyelid blink descent using her actual local upper-eyelid skin.
-        if (blink > 0.015 && abs(e.x) < 1.18 && abs(e.y) < 1.50) {
-            float horiz = 1.0 - smoothstep(0.82, 1.15, abs(e.x));
-            if (horiz > 0.002) {
-                float arch = 1.0 - 0.26 * min(e.x * e.x, 1.2);
-                float top_y = -1.02 * arch;
-                float bot_y = 0.90 * arch;
-                float eff_b = blink * horiz;
-                float lid_y = mix(top_y, bot_y, eff_b);
-                float anchor_top = -1.42;
-                float skin_src_end = top_y - 0.04;
+        // The lid comes down as a smooth curve in the colour of the skin around this eye.
+        if (blink > 0.015) {
+            float side = (i == 0) ? 1.0 : -1.0;            // towards her nose
+            float edge = max(pixel / scale / eyes[i].w, 0.03);
+            float round_eye = sqrt(max(1.0 - e.x * e.x / 1.16, 0.0));
+            float lid_y = mix(-1.06, 0.58, blink) * round_eye;
+            // Wider on the outside, where the painted lashes sweep out.
+            vec2 wide = (e - vec2(0.0, 0.04)) / vec2(mix(1.44, 1.32, smoothstep(-0.9, 0.3, e.x * side)), 1.36);
+            float around = 1.0 - smoothstep(0.82, 1.04, length(wide));
+            // The lower lid rises to meet it, so the eye never looks see-through.
+            float shut = smoothstep(0.55, 0.88, blink);
+            float low_y = mix(1.45, 0.50, shut) * max(round_eye, 0.35);
+            float below = smoothstep(low_y - edge, low_y + edge, e.y) * smoothstep(0.45, 0.60, blink);
+            float above = 1.0 - smoothstep(lid_y - edge, lid_y + edge, e.y);
+            float cover = around * max(above, below) * smoothstep(0.015, 0.14, blink);
 
-                if (e.y > anchor_top && e.y < bot_y + 0.12) {
-                    float src_ey;
-                    if (e.y <= lid_y) {
-                        float tu = (e.y - anchor_top) / max(lid_y - anchor_top, 0.05);
-                        src_ey = anchor_top + tu * (0.82 + 0.18 * tu) * (skin_src_end - anchor_top);
-                        float d_line = abs(e.y - lid_y);
-                        lid_crease = max(
-                            lid_crease,
-                            (1.0 - smoothstep(0.015, 0.095 + soft, d_line))
-                                * smoothstep(0.28, 0.85, eff_b)
-                                * horiz
-                                * 0.52
-                        );
-                    } else {
-                        float tb = (e.y - lid_y) / max(bot_y + 0.12 - lid_y, 0.08);
-                        src_ey = mix(top_y + 0.12, bot_y + 0.12, tb);
-                    }
-                    float dy_lid = (src_ey - e.y) * eyes[i].w * smoothstep(0.01, 0.09, eff_b);
-                    q += apply_rot(back_cs, vec2(0.0, dy_lid));
-                }
+            // Her own skin from all around the eye, the nearest the most, so that no edge shows.
+            // Hair, eyebrows and lashes are left out.
+            vec4 nose = pick(eyes[i].xy + apply_rot(back_cs, vec2(side * 1.45, 0.25) * eyes[i].zw));
+            vec3 bridge = nose.rgb / max(nose.a, 0.01);
+            vec3 skin = bridge * 0.002;
+            float sum = 0.002;
+            for (int n = 0; n < 16; n++) {
+                float turn_by = float(n) * 0.3926991;
+                vec2 at = vec2(cos(turn_by), sin(turn_by)) * vec2(1.46, 1.48);
+                vec4 near = pick(eyes[i].xy + apply_rot(back_cs, at * eyes[i].zw));
+                vec3 tone = near.rgb / max(near.a, 0.01);
+                float bare = near.a * smoothstep(0.76, 0.88, tone.g / max(bridge.g, 0.01));
+                vec2 away = e - at;
+                float weight = bare / pow(dot(away, away) + 0.05, 2.0);
+                skin += tone * weight;
+                sum += weight;
             }
+            skin /= sum;
+            // Round like the eye beneath it, with a faint fold where the lid begins.
+            skin *= 1.0 + 0.025 * exp(-dot(e - vec2(0.0, -0.1), e - vec2(0.0, -0.1)) * 2.2);
+            float fold = abs(e.y + 0.74 * round_eye);
+            skin *= 1.0 - 0.05 * (1.0 - smoothstep(0.0, 0.15, fold)) * smoothstep(0.15, 0.6, blink)
+                        * smoothstep(0.25, 0.8, round_eye);
+            lid_rgb = mix(lid_rgb, skin, step(lid, cover));
+            lid = max(lid, cover);
+
+            // The lashes: thick in the middle, thin at both ends, with three longer ones outside.
+            float thick = (0.055 + 0.085 * round_eye) * (1.0 - 0.25 * shut);
+            float line = (1.0 - smoothstep(thick - edge, thick + edge, abs(e.y - lid_y)))
+                       * (1.0 - smoothstep(1.00, 1.09, abs(e.x)));
+            for (int n = 0; n < 3; n++) {
+                float at = -side * (0.62 + 0.17 * float(n));
+                vec2 root = vec2(at, mix(-1.06, 0.58, blink) * sqrt(max(1.0 - at * at / 1.16, 0.0)));
+                vec2 way = vec2(-side * (0.16 + 0.05 * float(n)), mix(-0.20, 0.17 - 0.05 * float(n), smoothstep(0.3, 0.8, blink)));
+                vec2 from_root = e - root;
+                float along = clamp(dot(from_root, way) / dot(way, way), 0.0, 1.0);
+                float d = length((from_root - way * along) * vec2(eyes[i].z / eyes[i].w, 1.0));
+                float w = 0.055 * (1.0 - 0.75 * along);
+                line = max(line, 1.0 - smoothstep(w - edge * 0.6, w + edge, d));
+            }
+            lash = max(lash, line * smoothstep(0.05, 0.30, blink));
         }
     }
 
@@ -278,10 +301,8 @@ vec4 sali(vec2 p) {
     float iris_dark = 1.0 - smoothstep(0.14, 0.34, dot(c.rgb, vec3(0.333)));
     c.rgb += vec3(0.26, 0.25, 0.24) * corneal_glint * iris_dark * c.a;
 
-    // Soft natural lash-crease shadow along closed eyelid + premultiplied-safe mouth overlay.
-    if (lid_crease > 0.002) {
-        c.rgb = mix(c.rgb, vec3(0.14, 0.07, 0.06) * c.a, lid_crease);
-    }
+    c.rgb = mix(c.rgb, lid_rgb * c.a, lid);
+    c.rgb = mix(c.rgb, vec3(0.17, 0.085, 0.07) * c.a, lash * 0.92);
     c.rgb = mix(c.rgb, mouth_color.rgb * c.a, mouth_color.a);
     c.rgb *= 1.0 - 0.12 * (1.0 - turn);
     return c;

@@ -17,8 +17,6 @@ pub enum Character {
     Sali,
     /// The one with the white flower in her hair.
     Molly,
-    /// The one in the cream cat sweater and brown pleated skirt.
-    Maya,
     /// The one in the pink gingham top with sunglasses and short wavy hair.
     Chloe,
 }
@@ -28,7 +26,6 @@ impl Character {
         match self {
             Self::Sali => "Sali",
             Self::Molly => "Molly",
-            Self::Maya => "Maya",
             Self::Chloe => "Chloe",
         }
     }
@@ -39,7 +36,8 @@ impl Character {
             Self::Sali => pose,
             Self::Molly => match pose {
                 Art::Wave | Art::SitWave => Art::MollyWave,
-                Art::Sit | Art::SitCozy | Art::Landed => Art::MollySit,
+                Art::Sit | Art::SitCozy | Art::Coffee | Art::CoffeeSip => Art::MollySit,
+                Art::Landed => Art::MollyLanded,
                 Art::ReadBook => Art::MollySketch,
                 Art::ListenMusic => Art::MollyMusic,
                 Art::WorkLaptop => Art::MollyLaptop,
@@ -48,6 +46,7 @@ impl Character {
                 Art::Molly
                 | Art::MollyWave
                 | Art::MollySit
+                | Art::MollyLanded
                 | Art::MollyScared
                 | Art::MollyFall
                 | Art::MollySketch
@@ -55,18 +54,27 @@ impl Character {
                 | Art::MollyLaptop => pose,
                 _ => Art::Molly,
             },
-            Self::Maya => match pose {
-                Art::Wave | Art::SitWave => Art::MayaWave,
-                Art::DragDangle | Art::Scared | Art::Fall => Art::MayaScared,
-                Art::Maya | Art::MayaWave | Art::MayaScared => pose,
-                _ => Art::Maya,
+            Self::Chloe => match pose {
+                Art::Stand | Art::StandRelax | Art::Back => Art::Chloe,
+                Art::Sit | Art::Coffee | Art::CoffeeSip => Art::ChloeSit,
+                Art::SitCozy => Art::ChloeSitCozy,
+                Art::SitWave => Art::ChloeSitWave,
+                Art::ReadBook => Art::ChloeReadBook,
+                Art::WorkLaptop => Art::ChloeWorkLaptop,
+                Art::ListenMusic => Art::ChloeListenMusic,
+                Art::DragDangle => Art::ChloeDragDangle,
+                Art::Fall => Art::ChloeFall,
+                Art::Landed => Art::ChloeLanded,
+                Art::Wave => Art::ChloeWave,
+                Art::Scared => Art::ChloeScared,
+                _ => pose,
             },
-            Self::Chloe => Art::Chloe,
         }
     }
 
-    pub fn can_sit(self) -> bool {
-        self.art(Art::Sit).is_sitting()
+    /// Has she a picture of waving while she sits?
+    pub fn waves_sitting(self) -> bool {
+        self != Self::Molly
     }
 }
 
@@ -96,13 +104,28 @@ pub enum Art {
     MollySketch,
     MollyMusic,
     MollyLaptop,
-    /// Maya, standing, waving, and startled.
-    Maya,
-    MayaWave,
-    MayaScared,
     /// Chloe, standing.
     Chloe,
+    MollyLanded,
+    /// Sali with her mug, in her lap and at her lips.
+    Coffee,
+    CoffeeSip,
+    /// Chloe's own pictures of the poses above.
+    ChloeSit,
+    ChloeSitCozy,
+    ChloeSitWave,
+    ChloeReadBook,
+    ChloeWorkLaptop,
+    ChloeListenMusic,
+    ChloeDragDangle,
+    ChloeFall,
+    ChloeLanded,
+    ChloeWave,
+    ChloeScared,
 }
+
+/// Hair that hangs down has no bun to bounce.
+const NO_BUN: [f32; 3] = [-2000.0, -2000.0, 1.0];
 
 /// Where anatomical & facial landmarks sit in the 1024 x 1536 reference coordinate space.
 struct Layout {
@@ -120,7 +143,7 @@ struct Layout {
 }
 
 impl Art {
-    pub const COUNT: usize = 26;
+    pub const COUNT: usize = 37;
     #[cfg(test)]
     pub const ALL: [Self; Self::COUNT] = [
         Self::Stand,
@@ -145,20 +168,51 @@ impl Art {
         Self::MollySketch,
         Self::MollyMusic,
         Self::MollyLaptop,
-        Self::Maya,
-        Self::MayaWave,
-        Self::MayaScared,
         Self::Chloe,
+        Self::MollyLanded,
+        Self::Coffee,
+        Self::CoffeeSip,
+        Self::ChloeSit,
+        Self::ChloeSitCozy,
+        Self::ChloeSitWave,
+        Self::ChloeReadBook,
+        Self::ChloeWorkLaptop,
+        Self::ChloeListenMusic,
+        Self::ChloeDragDangle,
+        Self::ChloeFall,
+        Self::ChloeLanded,
+        Self::ChloeWave,
+        Self::ChloeScared,
     ];
+
+    /// The pose that this picture shows, whoever is in it.
+    pub fn shape(self) -> Self {
+        match self {
+            Self::ChloeSit => Self::Sit,
+            Self::ChloeSitCozy => Self::SitCozy,
+            Self::ChloeSitWave => Self::SitWave,
+            Self::ChloeReadBook => Self::ReadBook,
+            Self::ChloeWorkLaptop => Self::WorkLaptop,
+            Self::ChloeListenMusic => Self::ListenMusic,
+            Self::ChloeDragDangle => Self::DragDangle,
+            Self::ChloeFall => Self::Fall,
+            Self::ChloeLanded => Self::Landed,
+            Self::ChloeWave => Self::Wave,
+            Self::ChloeScared => Self::Scared,
+            _ => self,
+        }
+    }
 
     pub fn is_sitting(self) -> bool {
         matches!(
-            self,
+            self.shape(),
             Self::Sit
                 | Self::SitCozy
                 | Self::SitWave
                 | Self::ReadBook
                 | Self::WorkLaptop
+                | Self::Coffee
+                | Self::CoffeeSip
                 | Self::MollySit
                 | Self::MollySketch
                 | Self::MollyLaptop
@@ -166,7 +220,7 @@ impl Art {
     }
 
     pub fn is_low(self) -> bool {
-        self.is_sitting() || self == Self::Landed
+        self.is_sitting() || matches!(self.shape(), Self::Landed | Self::MollyLanded)
     }
 
     pub fn png(self) -> &'static [u8] {
@@ -193,10 +247,21 @@ impl Art {
             Self::MollySketch => include_bytes!("../../assets/molly_sketch.png"),
             Self::MollyMusic => include_bytes!("../../assets/molly_music.png"),
             Self::MollyLaptop => include_bytes!("../../assets/molly_laptop.png"),
-            Self::Maya => include_bytes!("../../assets/maya.png"),
-            Self::MayaWave => include_bytes!("../../assets/maya_wave.png"),
-            Self::MayaScared => include_bytes!("../../assets/maya_scared.png"),
             Self::Chloe => include_bytes!("../../assets/chloe.png"),
+            Self::Coffee => include_bytes!("../../assets/coffee.png"),
+            Self::CoffeeSip => include_bytes!("../../assets/coffee_sip.png"),
+            Self::MollyLanded => include_bytes!("../../assets/molly_landed.png"),
+            Self::ChloeSit => include_bytes!("../../assets/chloe_sit.png"),
+            Self::ChloeSitCozy => include_bytes!("../../assets/chloe_sit_cozy.png"),
+            Self::ChloeSitWave => include_bytes!("../../assets/chloe_sit_wave.png"),
+            Self::ChloeReadBook => include_bytes!("../../assets/chloe_read_book.png"),
+            Self::ChloeWorkLaptop => include_bytes!("../../assets/chloe_work_laptop.png"),
+            Self::ChloeListenMusic => include_bytes!("../../assets/chloe_listen_music.png"),
+            Self::ChloeDragDangle => include_bytes!("../../assets/chloe_drag_dangle.png"),
+            Self::ChloeFall => include_bytes!("../../assets/chloe_fall.png"),
+            Self::ChloeLanded => include_bytes!("../../assets/chloe_landed.png"),
+            Self::ChloeWave => include_bytes!("../../assets/chloe_wave.png"),
+            Self::ChloeScared => include_bytes!("../../assets/chloe_scared.png"),
         }
     }
 
@@ -213,7 +278,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     -0.255,
-                    [498.0, 290.0, 38.0, 25.0, 602.0, 260.0, 31.0, 23.5],
+                    [500.0, 295.0, 37.0, 23.0, 603.0, 264.0, 30.0, 23.0],
                     [574.0, 350.0, 45.0, 12.5],
                 )),
             },
@@ -258,7 +323,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     -0.243,
-                    [508.0, 300.0, 34.0, 23.5, 605.0, 274.0, 28.5, 22.5],
+                    [516.0, 302.0, 38.0, 23.0, 621.0, 270.0, 29.0, 23.0],
                     [577.0, 356.0, 41.0, 11.5],
                 )),
             },
@@ -268,7 +333,7 @@ impl Art {
                 hips_y: 660.0,
                 neck: [540.0, 312.0],
                 // Her hair hangs down, so there is no bun to bounce.
-                bun: [-2000.0, -2000.0, 1.0],
+                bun: NO_BUN,
                 skin_color: [0.965, 0.690, 0.575],
                 eye_bias: [-0.30, 0.0],
                 wave_pivot: [0.0; 4],
@@ -283,7 +348,7 @@ impl Art {
                 scale: 0.98,
                 hips_y: 670.0,
                 neck: [478.0, 316.0],
-                bun: [-2000.0, -2000.0, 1.0],
+                bun: NO_BUN,
                 skin_color: [0.965, 0.690, 0.575],
                 eye_bias: [0.0, 0.0],
                 wave_pivot: [670.0, 495.0, 225.0, 1.0],
@@ -298,7 +363,7 @@ impl Art {
                 scale: 0.68,
                 hips_y: 1120.0,
                 neck: [492.0, 588.0],
-                bun: [-2000.0, -2000.0, 1.0],
+                bun: NO_BUN,
                 skin_color: [0.965, 0.690, 0.575],
                 eye_bias: [-0.20, -0.04],
                 wave_pivot: [0.0; 4],
@@ -313,7 +378,7 @@ impl Art {
                 scale: 0.92,
                 hips_y: 690.0,
                 neck: [514.0, 368.0],
-                bun: [-2000.0, -2000.0, 1.0],
+                bun: NO_BUN,
                 skin_color: [0.965, 0.690, 0.575],
                 eye_bias: [0.0, 0.0],
                 wave_pivot: [0.0; 4],
@@ -328,7 +393,7 @@ impl Art {
                 scale: 0.91,
                 hips_y: 810.0,
                 neck: [495.0, 528.0],
-                bun: [-2000.0, -2000.0, 1.0],
+                bun: NO_BUN,
                 skin_color: [0.965, 0.690, 0.575],
                 eye_bias: [0.05, 0.12],
                 wave_pivot: [0.0; 4],
@@ -340,10 +405,10 @@ impl Art {
             },
             Self::MollySketch => Layout {
                 ground: [512.0, 1459.0],
-                scale: 0.665,
+                scale: 0.700,
                 hips_y: 1120.0,
                 neck: [505.0, 610.0],
-                bun: [-2000.0, -2000.0, 1.0],
+                bun: NO_BUN,
                 skin_color: [0.965, 0.690, 0.575],
                 eye_bias: [-0.12, -0.02],
                 wave_pivot: [0.0; 4],
@@ -358,7 +423,7 @@ impl Art {
                 scale: 0.985,
                 hips_y: 670.0,
                 neck: [495.0, 314.0],
-                bun: [-2000.0, -2000.0, 1.0],
+                bun: NO_BUN,
                 skin_color: [0.965, 0.690, 0.575],
                 eye_bias: [-0.22, -0.04],
                 wave_pivot: [0.0; 4],
@@ -370,10 +435,10 @@ impl Art {
             },
             Self::MollyLaptop => Layout {
                 ground: [512.0, 1458.0],
-                scale: 0.65,
+                scale: 0.680,
                 hips_y: 1120.0,
                 neck: [468.0, 622.0],
-                bun: [-2000.0, -2000.0, 1.0],
+                bun: NO_BUN,
                 skin_color: [0.965, 0.690, 0.575],
                 eye_bias: [-0.16, 0.04],
                 wave_pivot: [0.0; 4],
@@ -383,57 +448,12 @@ impl Art {
                     [506.0, 520.0, 52.0, 14.0],
                 )),
             },
-            Self::Maya => Layout {
-                ground: [488.0, 1506.0],
-                scale: 1.0,
-                hips_y: 760.0,
-                neck: [540.0, 326.0],
-                bun: [350.0, 96.0, 118.0],
-                skin_color: [0.976, 0.745, 0.635],
-                eye_bias: [-0.28, -0.04],
-                wave_pivot: [0.0; 4],
-                face: Some((
-                    -0.265,
-                    [518.0, 211.0, 32.5, 22.0, 599.0, 186.0, 24.0, 21.0],
-                    [588.0, 264.0, 38.0, 11.5],
-                )),
-            },
-            Self::MayaWave => Layout {
-                ground: [485.0, 1517.0],
-                scale: 0.975,
-                hips_y: 785.0,
-                neck: [510.0, 405.0],
-                bun: [492.0, 96.0, 118.0],
-                skin_color: [0.976, 0.745, 0.635],
-                eye_bias: [0.0, 0.0],
-                wave_pivot: [695.0, 560.0, 260.0, 1.0],
-                face: Some((
-                    0.127,
-                    [479.0, 257.0, 30.0, 20.5, 568.0, 269.0, 27.5, 20.5],
-                    [520.0, 326.0, 42.0, 12.0],
-                )),
-            },
-            Self::MayaScared => Layout {
-                ground: [505.0, 1491.0],
-                scale: 1.035,
-                hips_y: 790.0,
-                neck: [532.0, 444.0],
-                bun: [452.0, 118.0, 118.0],
-                skin_color: [0.976, 0.745, 0.635],
-                eye_bias: [0.0, 0.0],
-                wave_pivot: [0.0; 4],
-                face: Some((
-                    0.023,
-                    [504.0, 293.0, 31.0, 24.5, 591.0, 295.0, 26.5, 23.5],
-                    [552.0, 366.0, 28.0, 16.0],
-                )),
-            },
             Self::Chloe => Layout {
                 ground: [495.0, 1518.0],
                 scale: 1.0,
                 hips_y: 700.0,
                 neck: [555.0, 326.0],
-                bun: [-2000.0, -2000.0, 1.0],
+                bun: NO_BUN,
                 skin_color: [0.976, 0.742, 0.630],
                 eye_bias: [-0.28, -0.04],
                 wave_pivot: [0.0; 4],
@@ -443,9 +463,79 @@ impl Art {
                     [586.0, 228.0, 36.0, 11.0],
                 )),
             },
+            Self::ChloeSit => Layout {
+                bun: NO_BUN,
+                eye_bias: [-0.28, -0.04],
+                face: Some((-0.186, [427.8, 500.9, 45.0, 31.5, 543.3, 478.3, 34.5, 30.0], [524.8, 581.9, 54.0, 16.5])),
+                ..Self::Sit.layout()
+            },
+            Self::ChloeSitCozy => Layout {
+                bun: NO_BUN,
+                eye_bias: [-0.28, -0.04],
+                face: Some((-0.012, [414.0, 483.7, 45.0, 31.5, 531.6, 481.5, 34.5, 30.0], [495.5, 580.4, 54.0, 16.5])),
+                ..Self::SitCozy.layout()
+            },
+            Self::ChloeSitWave => Layout {
+                bun: NO_BUN,
+                eye_bias: [-0.28, -0.04],
+                face: Some((-0.186, [427.8, 500.9, 45.0, 31.5, 543.3, 478.3, 34.5, 30.0], [524.8, 581.9, 54.0, 16.5])),
+                ..Self::SitWave.layout()
+            },
+            Self::ChloeReadBook => Layout {
+                bun: NO_BUN,
+                eye_bias: [-0.28, -0.04],
+                face: Some((-0.116, [454.2, 532.0, 43.5, 30.4, 567.1, 518.0, 33.4, 29.0], [542.3, 616.7, 52.2, 15.9])),
+                ..Self::ReadBook.layout()
+            },
+            Self::ChloeWorkLaptop => Layout {
+                bun: NO_BUN,
+                eye_bias: [-0.28, -0.04],
+                face: Some((-0.116, [454.2, 532.0, 43.5, 30.4, 567.1, 518.0, 33.4, 29.0], [542.3, 616.7, 52.2, 15.9])),
+                ..Self::WorkLaptop.layout()
+            },
+            Self::ChloeListenMusic => Layout {
+                bun: NO_BUN,
+                eye_bias: [-0.22, -0.04],
+                face: Some((-0.288, [511.0, 191.1, 25.2, 17.0, 595.7, 165.5, 22.7, 16.0], [574.5, 239.4, 37.1, 11.3])),
+                ..Self::Chloe.layout()
+            },
+            Self::ChloeDragDangle => Layout {
+                bun: NO_BUN,
+                eye_bias: [0.0, 0.0],
+                face: Some((0.147, [515.4, 312.4, 32.2, 24.7, 620.2, 328.0, 31.0, 24.7], [557.2, 410.4, 34.5, 18.4])),
+                ..Self::DragDangle.layout()
+            },
+            Self::ChloeFall => Layout {
+                bun: NO_BUN,
+                eye_bias: [0.05, 0.12],
+                face: Some((0.275, [493.4, 464.7, 35.6, 27.0, 595.7, 494.6, 29.9, 25.9], [517.5, 571.6, 34.5, 23.0])),
+                ..Self::Fall.layout()
+            },
+            Self::ChloeLanded => Layout {
+                bun: NO_BUN,
+                eye_bias: [0.0, 0.0],
+                face: Some((0.042, [440.7, 443.5, 42.0, 32.2, 578.7, 449.5, 40.5, 32.2], [508.2, 565.0, 45.0, 24.0])),
+                ..Self::Landed.layout()
+            },
+            Self::ChloeScared => Layout {
+                bun: NO_BUN,
+                eye_bias: [0.0, 0.0],
+                face: Some((0.077, [492.5, 343.4, 33.0, 25.4, 600.9, 351.9, 31.9, 25.4], [542.3, 440.8, 35.4, 18.9])),
+                ..Self::Scared.layout()
+            },
+            Self::ChloeWave => Layout {
+                // Her elbow, and how far it is to her fingers.
+                wave_pivot: [744.0, 585.0, 300.0, 1.0],
+                ..Self::Chloe.layout()
+            },
+            Self::MollyLanded => Layout {
+                eye_bias: [0.0, 0.0],
+                face: Some((-0.254, [421.3, 369.4, 38.1, 29.2, 542.5, 338.1, 36.7, 29.2], [511.9, 456.9, 40.8, 21.8])),
+                ..Self::MollySit.layout()
+            },
             Self::Sit => Layout {
                 ground: [512.0, 1456.0],
-                scale: 0.695,
+                scale: 0.83,
                 hips_y: 1170.0,
                 neck: [500.0, 685.0],
                 bun: [485.0, 155.0, 145.0],
@@ -454,13 +544,13 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     -0.018,
-                    [439.0, 483.0, 43.0, 31.0, 563.0, 481.0, 43.0, 31.0],
+                    [438.0, 485.0, 41.0, 29.0, 583.0, 482.0, 41.0, 29.0],
                     [500.5, 584.0, 67.0, 15.0],
                 )),
             },
             Self::SitCozy => Layout {
                 ground: [515.0, 1460.0],
-                scale: 0.705,
+                scale: 0.8,
                 hips_y: 1180.0,
                 neck: [472.0, 675.0],
                 bun: [555.0, 155.0, 150.0],
@@ -469,13 +559,13 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     0.268,
-                    [435.0, 461.0, 43.5, 31.0, 567.0, 501.0, 42.5, 31.0],
+                    [430.0, 463.0, 38.0, 29.0, 571.0, 504.0, 41.0, 29.0],
                     [474.0, 566.0, 62.0, 15.0],
                 )),
             },
             Self::SitWave => Layout {
                 ground: [512.0, 1456.0],
-                scale: 0.695,
+                scale: 0.83,
                 hips_y: 1170.0,
                 neck: [500.0, 685.0],
                 bun: [485.0, 155.0, 145.0],
@@ -484,13 +574,14 @@ impl Art {
                 wave_pivot: [232.0, 825.0, 275.0, -1.0],
                 face: Some((
                     -0.018,
-                    [439.0, 483.0, 43.0, 31.0, 563.0, 481.0, 43.0, 31.0],
+                    [438.0, 485.0, 41.0, 29.0, 583.0, 482.0, 41.0, 29.0],
                     [500.5, 584.0, 67.0, 15.0],
                 )),
             },
+            Self::Coffee | Self::CoffeeSip => Self::ReadBook.layout(),
             Self::ReadBook => Layout {
                 ground: [512.0, 1456.0],
-                scale: 0.84,
+                scale: 0.895,
                 hips_y: 1220.0,
                 neck: [514.0, 725.0],
                 bun: [495.0, 240.0, 130.0],
@@ -499,13 +590,13 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     -0.007,
-                    [445.0, 554.0, 42.0, 28.5, 578.0, 553.0, 42.0, 28.5],
+                    [442.0, 555.0, 40.0, 28.0, 577.0, 554.0, 40.0, 28.0],
                     [514.0, 636.0, 53.0, 13.5],
                 )),
             },
             Self::WorkLaptop => Layout {
                 ground: [512.0, 1456.0],
-                scale: 0.855,
+                scale: 0.9,
                 hips_y: 1220.0,
                 neck: [512.0, 725.0],
                 bun: [492.0, 242.0, 128.0],
@@ -514,7 +605,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     -0.008,
-                    [443.0, 556.0, 42.0, 28.0, 574.0, 555.0, 42.0, 28.0],
+                    [425.0, 560.0, 39.0, 27.0, 565.0, 555.0, 40.0, 27.0],
                     [512.0, 637.0, 51.0, 13.5],
                 )),
             },
@@ -540,7 +631,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     -0.108,
-                    [508.0, 337.0, 39.0, 28.0, 611.0, 325.0, 33.5, 27.0],
+                    [512.0, 339.0, 36.0, 25.0, 616.0, 326.0, 29.0, 25.0],
                     [580.0, 405.0, 28.0, 12.0],
                 )),
             },
@@ -555,7 +646,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     0.02,
-                    [486.0, 384.0, 39.0, 32.0, 594.0, 387.0, 35.5, 31.0],
+                    [497.0, 381.0, 35.0, 27.0, 608.0, 382.0, 31.0, 28.0],
                     [538.0, 472.0, 44.0, 22.0],
                 )),
             },
@@ -569,8 +660,8 @@ impl Art {
                 eye_bias: [0.0, 0.10],
                 wave_pivot: [0.0; 4],
                 face: Some((
-                    0.04,
-                    [484.0, 452.0, 40.0, 33.0, 589.0, 458.0, 34.0, 31.0],
+                    0.040,
+                    [481.0, 467.0, 33.0, 28.0, 585.0, 477.0, 28.0, 28.0],
                     [540.0, 535.0, 44.0, 24.0],
                 )),
             },
@@ -585,7 +676,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     -0.015,
-                    [438.0, 464.0, 44.0, 32.0, 563.0, 462.0, 44.0, 32.0],
+                    [441.0, 474.0, 39.0, 29.0, 576.0, 466.0, 39.0, 29.0],
                     [500.0, 558.0, 40.0, 16.0],
                 )),
             },
@@ -837,9 +928,10 @@ impl Person {
                     (u.stretch, rig.stretch),
                     (u.breath, rig.breath),
                     (u.blink, rig.blink),
-                    (u.talk, rig.talk),
+                    // Her mouth stays as it was painted, also while she speaks.
+                    (u.talk, 0.0),
                     (u.vowel, rig.vowel),
-                    (u.smile, rig.smile),
+                    (u.smile, 0.0),
                     (u.brow, rig.brow),
                     (u.blush, rig.blush),
                     (u.ground_shadow, rig.ground_shadow),
