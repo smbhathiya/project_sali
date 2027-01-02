@@ -295,8 +295,8 @@ impl Avatar {
     pub fn body(&self) -> Vec2 {
         self.scale()
             * match self.art() {
-                Art::Sit | Art::SitCozy | Art::SitWave => vec2(200.0, 318.0),
-                Art::ReadBook | Art::WorkLaptop | Art::Coffee | Art::CoffeeSip => vec2(178.0, 286.0),
+                Art::Sit | Art::SitCozy | Art::SitWave | Art::Coffee => vec2(200.0, 318.0),
+                Art::ReadBook | Art::WorkLaptop => vec2(178.0, 286.0),
                 Art::MollySit | Art::MollyLanded | Art::MollySketch | Art::MollyLaptop => vec2(206.0, 296.0),
                 Art::Landed => vec2(206.0, 310.0),
                 Art::DragDangle => vec2(144.0, 398.0),
@@ -313,8 +313,8 @@ impl Avatar {
     pub fn mouth_above_feet(&self) -> f32 {
         self.scale()
             * match self.art() {
-                Art::Sit | Art::SitCozy | Art::SitWave => 196.0,
-                Art::ReadBook | Art::WorkLaptop | Art::Coffee | Art::CoffeeSip => 180.0,
+                Art::Sit | Art::SitCozy | Art::SitWave | Art::Coffee => 196.0,
+                Art::ReadBook | Art::WorkLaptop => 180.0,
                 Art::MollySit | Art::MollyLanded | Art::MollySketch | Art::MollyLaptop => 200.0,
                 Art::MollyScared | Art::MollyFall => 318.0,
                 Art::Landed => 202.0,
@@ -351,26 +351,22 @@ impl Avatar {
             self.next_blink = now + 1.6;
         }
         let double = self.blink_step % BLINK_GAPS.len() == 4;
-        let span = if double { 0.38 } else { 0.17 };
+        let span = if double { 0.62 } else { 0.30 };
         if now >= self.next_blink + span {
             let gap = BLINK_GAPS[self.blink_step % BLINK_GAPS.len()];
             self.blink_step = self.blink_step.wrapping_add(1);
             self.next_blink = now + gap;
         }
+        // Shuts quickly, stays shut for a moment and opens more slowly, like a real eye.
         let single = |t: f32| -> f32 {
-            if !(0.0..0.17).contains(&t) {
-                0.0
-            } else if t < 0.055 {
-                (t / 0.055 * PI * 0.5).sin()
-            } else {
-                ((1.0 - (t - 0.055) / 0.115) * PI * 0.5).sin()
-            }
+            let ease = |x: f32| x * x * (3.0 - 2.0 * x);
+            ease((t / 0.08).clamp(0.0, 1.0)) * (1.0 - ease(((t - 0.12) / 0.17).clamp(0.0, 1.0)))
         };
         let dt_b = (now - self.next_blink) as f32;
         let val = if dt_b < 0.0 {
             0.0
         } else if double {
-            single(dt_b).max(single(dt_b - 0.21))
+            single(dt_b).max(single(dt_b - 0.31))
         } else {
             single(dt_b)
         };

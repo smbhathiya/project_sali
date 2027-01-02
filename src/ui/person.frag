@@ -45,6 +45,10 @@ uniform float ground_shadow;// 1.0 on the floor .. 0.0 when lifted high into the
 uniform vec4 wave_pivot;    // (pivot_x, pivot_y, radius, side_sign: +1 right / -1 left / 0 none)
 uniform float arm_wave;     // waving forearm rotation angle in radians
 
+uniform sampler2D cup_arm;  // the forearm with the coffee, upright
+uniform float has_cup;
+uniform vec4 cup_pose;      // elbow (xy, in pixels of her picture), turn of the forearm and of the wrist
+
 vec2 apply_rot(vec2 cs, vec2 v) {
     return vec2(cs.x * v.x - cs.y * v.y, cs.y * v.x + cs.x * v.y);
 }
@@ -54,6 +58,19 @@ vec4 pick(vec2 q) {
     if (t != clamp(t, 0.0, 1.0)) return vec4(0.0);
     // Assets are 640 x 960 (640 / 1024 = 0.625); explicit LOD avoids warp mipmap seams.
     return textureLod(art, t, max(log2(pixel / scale * 0.625), 0.0));
+}
+
+// Her forearm turns about the elbow, and the hand with the cup about the wrist.
+vec4 cup(vec2 q) {
+    vec2 d = (q * 0.625 - cup_pose.xy) * 2.0;
+    d = apply_rot(vec2(cos(cup_pose.z), -sin(cup_pose.z)), d);
+    float w = smoothstep(205.0, 295.0, -d.y);
+    float bend = cup_pose.w * w;
+    d.y += 250.0;
+    d = apply_rot(vec2(cos(bend), -sin(bend)), d);
+    vec2 t = (d + vec2(170.0, 290.0)) / vec2(440.0, 680.0);
+    if (t != clamp(t, 0.0, 1.0)) return vec4(0.0);
+    return textureLod(cup_arm, t, max(log2(pixel / scale * 1.25), 0.0));
 }
 
 vec4 sali(vec2 p) {
@@ -105,6 +122,8 @@ vec4 sali(vec2 p) {
             q = wave_pivot.xy + apply_rot(cs_w, q - wave_pivot.xy);
         }
     }
+
+    vec4 held = has_cup > 0.5 ? cup(q) : vec4(0.0);
 
     // Smooth neck & 3D head articulation (head & neck carry most of the gaze, like a real human).
     float w_head = smoothstep(neck.y + 65.0 / scale, neck.y - 60.0 / scale, q.y);
@@ -225,27 +244,42 @@ vec4 sali(vec2 p) {
                 sum += weight;
             }
             skin /= sum;
-            // Round like the eye beneath it, with a faint fold where the lid begins.
-            skin *= 1.0 + 0.012 * exp(-dot(e - vec2(0.0, -0.1), e - vec2(0.0, -0.1)) * 2.2);
-            float fold = abs(e.y + 0.74 * round_eye);
-            skin *= 1.0 - 0.018 * (1.0 - smoothstep(0.0, 0.18, fold)) * smoothstep(0.15, 0.6, blink)
-                        * smoothstep(0.25, 0.8, round_eye);
+            // Round like the eye beneath it: a soft warm crease at the top, light on the bulge,
+            // and a little shade above and below the lashes.
+            float way = clamp((e.y + round_eye) / max(lid_y + round_eye, 0.05), -0.5, 1.5);
+            float middle_eye = smoothstep(0.15, 0.75, round_eye);
+            float crease = exp(-pow((e.y + 1.02 * round_eye) / 0.17, 2.0)) * middle_eye;
+            float bulge = exp(-pow((way - 0.52) / 0.30, 2.0)) * middle_eye;
+            float shade = exp(-pow((e.y - lid_y) / 0.26, 2.0)) * middle_eye;
+            skin *= mix(vec3(1.0), vec3(0.93, 0.84, 0.80), crease * smoothstep(0.1, 0.5, down));
+            skin *= mix(vec3(1.0), vec3(1.035, 1.045, 1.05), bulge);
+            skin *= mix(vec3(1.0), vec3(0.93, 0.85, 0.82), shade);
             lid_rgb = mix(lid_rgb, skin, step(lid, cover));
             lid = max(lid, cover);
 
-            // The lashes: thick in the middle, thin at both ends, with three longer ones outside.
-            float thick = (0.055 + 0.085 * round_eye) * (1.0 - 0.25 * shut);
-            float line = (1.0 - smoothstep(thick - edge, thick + edge, abs(e.y - lid_y)))
-                       * (1.0 - smoothstep(1.00, 1.09, abs(e.x)));
-            for (int n = 0; n < 3; n++) {
-                float at = -side * (0.62 + 0.17 * float(n));
-                vec2 root = vec2(at, mix(-1.06, 0.58, down) * sqrt(max(1.0 - at * at / 1.16, 0.0)));
-                vec2 way = vec2(-side * (0.16 + 0.05 * float(n)), mix(-0.20, 0.17 - 0.05 * float(n), smoothstep(0.3, 0.8, down)));
-                vec2 from_root = e - root;
-                float along = clamp(dot(from_root, way) / dot(way, way), 0.0, 1.0);
-                float d = length((from_root - way * along) * vec2(eyes[i].z / eyes[i].w, 1.0));
-                float w = 0.055 * (1.0 - 0.75 * along);
-                line = max(line, 1.0 - smoothstep(w - edge * 0.6, w + edge, d));
+            // The rim of the lid: thin at her nose, fuller towards the outer corner.
+            float outward = -e.x * side;
+            float full = smoothstep(-1.05, 0.55, outward);
+            float thick = mix(0.030, 0.105, full) * (1.0 - smoothstep(0.75, 1.12, outward) * 0.75);
+            float line = (1.0 - smoothstep(thick - edge, thick + edge, abs(e.y - lid_y - thick * 0.35)))
+                       * (1.0 - smoothstep(1.02, 1.12, abs(e.x)));
+            // Fine lashes along it, longer on the outside. They swing from up to down as it shuts,
+            // each one bent a little and thin at its tip.
+            float swing = smoothstep(0.15, 0.85, down);
+            float fine = pixel / scale / eyes[i].w;
+            for (int n = 0; n < 13; n++) {
+                float at = -0.62 + 0.138 * float(n);
+                float root_x = -side * at;
+                float root_y = mix(-1.06, 0.58, down) * sqrt(max(1.0 - at * at / 1.16, 0.0));
+                float grown = smoothstep(-0.8, 0.8, at);
+                float reach = mix(0.13, 0.40, grown) * (0.90 + 0.10 * cos(float(n) * 2.4));
+                vec2 to = vec2(-side * mix(0.02, 0.62, smoothstep(-0.5, 1.05, at)), mix(-0.95, 0.80, swing)) * reach;
+                vec2 from_root = e - vec2(root_x, root_y);
+                float along = clamp(dot(from_root, to) / dot(to, to), 0.0, 1.0);
+                vec2 bent = to * along + vec2(-side * 0.10, -0.16 * swing) * reach * along * along;
+                float d = length((from_root - bent) * vec2(eyes[i].z / eyes[i].w, 1.0));
+                float w = 0.036 * (1.0 - 0.8 * along);
+                line = max(line, (1.0 - smoothstep(w - fine * 0.5, w + fine * 0.9, d)) * (1.0 - 0.45 * along));
             }
             lash = max(lash, line * smoothstep(0.05, 0.30, blink));
         }
@@ -306,6 +340,7 @@ vec4 sali(vec2 p) {
     c.rgb = mix(c.rgb, lid_rgb * c.a, lid);
     c.rgb = mix(c.rgb, vec3(0.17, 0.085, 0.07) * c.a, lash * 0.92);
     c.rgb = mix(c.rgb, mouth_color.rgb * c.a, mouth_color.a);
+    c = held + c * (1.0 - held.a);
     c.rgb *= 1.0 - 0.12 * (1.0 - turn);
     return c;
 }

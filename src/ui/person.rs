@@ -33,7 +33,7 @@ impl Character {
             Self::Sali => pose,
             Self::Molly => match pose {
                 Art::Wave | Art::SitWave => Art::MollyWave,
-                Art::Sit | Art::SitCozy | Art::Coffee | Art::CoffeeSip => Art::MollySit,
+                Art::Sit | Art::SitCozy | Art::Coffee => Art::MollySit,
                 Art::Landed => Art::MollyLanded,
                 Art::ReadBook => Art::MollySketch,
                 Art::ListenMusic => Art::MollyMusic,
@@ -87,9 +87,8 @@ pub enum Art {
     MollyMusic,
     MollyLaptop,
     MollyLanded,
-    /// Sali with her mug, in her lap and at her lips.
+    /// Sali without her right forearm. That one holds her coffee, and moves on its own.
     Coffee,
-    CoffeeSip,
 }
 
 /// Hair that hangs down has no bun to bounce.
@@ -111,7 +110,7 @@ struct Layout {
 }
 
 impl Art {
-    pub const COUNT: usize = 25;
+    pub const COUNT: usize = 24;
     #[cfg(test)]
     pub const ALL: [Self; Self::COUNT] = [
         Self::Stand,
@@ -138,7 +137,6 @@ impl Art {
         Self::MollyLaptop,
         Self::MollyLanded,
         Self::Coffee,
-        Self::CoffeeSip,
     ];
 
     pub fn is_sitting(self) -> bool {
@@ -150,7 +148,6 @@ impl Art {
                 | Self::ReadBook
                 | Self::WorkLaptop
                 | Self::Coffee
-                | Self::CoffeeSip
                 | Self::MollySit
                 | Self::MollySketch
                 | Self::MollyLaptop
@@ -186,7 +183,6 @@ impl Art {
             Self::MollyMusic => include_bytes!("../../assets/molly_music.png"),
             Self::MollyLaptop => include_bytes!("../../assets/molly_laptop.png"),
             Self::Coffee => include_bytes!("../../assets/coffee.png"),
-            Self::CoffeeSip => include_bytes!("../../assets/coffee_sip.png"),
             Self::MollyLanded => include_bytes!("../../assets/molly_landed.png"),
         }
     }
@@ -424,7 +420,10 @@ impl Art {
                     [500.5, 584.0, 67.0, 15.0],
                 )),
             },
-            Self::Coffee | Self::CoffeeSip => Self::ReadBook.layout(),
+            Self::Coffee => Layout {
+                wave_pivot: [0.0; 4],
+                ..Self::SitWave.layout()
+            },
             Self::ReadBook => Layout {
                 ground: [512.0, 1456.0],
                 scale: 0.895,
@@ -530,6 +529,14 @@ impl Art {
     }
 }
 
+const CUP_ARM: &[u8] = include_bytes!("../../assets/coffee_arm.png");
+
+/// Where her elbow is, and how far forearm and wrist are turned: 0 in front of her, 1 at her lips.
+fn cup_pose(sip: f32) -> [f32; 4] {
+    let (rest, lips) = ([154.0, 618.0, 0.873, -0.628], [179.0, 572.0, 0.506, 0.140]);
+    std::array::from_fn(|i| rest[i] + (lips[i] - rest[i]) * sip)
+}
+
 #[derive(Clone, Copy)]
 struct Uniforms {
     art: Option<glow::UniformLocation>,
@@ -567,13 +574,17 @@ struct Uniforms {
     ground_shadow: Option<glow::UniformLocation>,
     wave_pivot: Option<glow::UniformLocation>,
     arm_wave: Option<glow::UniformLocation>,
+    cup_arm: Option<glow::UniformLocation>,
+    has_cup: Option<glow::UniformLocation>,
+    cup_pose: Option<glow::UniformLocation>,
 }
 
 #[derive(Clone)]
 pub struct Person {
     program: glow::Program,
     vertices: glow::VertexArray,
-    art: Arc<Mutex<[Option<glow::Texture>; Art::COUNT]>>,
+    /// The last one is her forearm with the coffee.
+    art: Arc<Mutex<[Option<glow::Texture>; Art::COUNT + 1]>>,
     u: Uniforms,
 }
 
@@ -585,8 +596,8 @@ void main() {
 }";
 
 /// SAFETY: the OpenGL context must be current on this thread.
-unsafe fn load(gl: &glow::Context, art: Art) -> Result<glow::Texture, String> {
-    let image = image::load_from_memory(art.png()).map_err(|e| e.to_string())?;
+unsafe fn load(gl: &glow::Context, png: &[u8]) -> Result<glow::Texture, String> {
+    let image = image::load_from_memory(png).map_err(|e| e.to_string())?;
     let mut image = image.into_rgba8();
     for p in image.pixels_mut() {
         let a = p[3] as u32;
@@ -680,11 +691,14 @@ impl Person {
                 ground_shadow: loc("ground_shadow"),
                 wave_pivot: loc("wave_pivot"),
                 arm_wave: loc("arm_wave"),
+                cup_arm: loc("cup_arm"),
+                has_cup: loc("has_cup"),
+                cup_pose: loc("cup_pose"),
             };
             Ok(Self {
                 program,
                 vertices: gl.create_vertex_array()?,
-                art: Arc::new(Mutex::new([None; Art::COUNT])),
+                art: Arc::new(Mutex::new([None; Art::COUNT + 1])),
                 u,
             })
         }
@@ -721,18 +735,21 @@ impl Person {
             // SAFETY: egui calls this with its context current and restores its own state after.
             unsafe {
                 let mut slots = textures.lock().unwrap();
-                let tex = match slots[art as usize] {
-                    Some(t) => t,
-                    None => {
-                        let Ok(loaded) = load(gl, art) else { return };
-                        slots[art as usize] = Some(loaded);
-                        loaded
+                let mut texture = |slot: usize, png: &[u8]| {
+                    if slots[slot].is_none() {
+                        slots[slot] = load(gl, png).ok();
                     }
+                    slots[slot]
                 };
+                let Some(tex) = texture(art as usize, art.png()) else { return };
+                let cup = (art == Art::Coffee).then(|| texture(Art::COUNT, CUP_ARM)).flatten();
                 drop(slots);
 
                 gl.use_program(Some(program));
                 gl.bind_vertex_array(Some(vertices));
+                gl.active_texture(glow::TEXTURE1);
+                gl.bind_texture(glow::TEXTURE_2D, cup);
+                gl.uniform_1_i32(u.cup_arm.as_ref(), 1);
                 gl.active_texture(glow::TEXTURE0);
                 gl.bind_texture(glow::TEXTURE_2D, Some(tex));
                 gl.uniform_1_i32(u.art.as_ref(), 0);
@@ -759,9 +776,11 @@ impl Person {
                 gl.uniform_4_f32_slice(u.eyes.as_ref(), &eyes);
                 gl.uniform_4_f32_slice(u.mouth.as_ref(), &mouth);
                 gl.uniform_4_f32_slice(u.wave_pivot.as_ref(), &at_art.wave_pivot);
+                gl.uniform_4_f32_slice(u.cup_pose.as_ref(), &cup_pose(rig.sip));
 
                 for (loc, value) in [
                     (u.has_face, has_face),
+                    (u.has_cup, if cup.is_some() { 1.0 } else { 0.0 }),
                     (u.scale, at_art.scale),
                     (u.hips_y, at_art.hips_y),
                     (u.turn, turn),

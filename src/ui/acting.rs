@@ -181,6 +181,8 @@ pub struct Rig {
     pub ground_shadow: f32,
     /// Real-time forearm rotation (radians) when waving hello in `Art::Wave` or `Art::SitWave`.
     pub arm_wave: f32,
+    /// Her coffee: 0 in front of her, 1 at her lips.
+    pub sip: f32,
 }
 
 impl Default for Rig {
@@ -206,6 +208,7 @@ impl Default for Rig {
             blush: 0.0,
             ground_shadow: 1.0,
             arm_wave: 0.0,
+            sip: 0.0,
         }
     }
 }
@@ -237,6 +240,7 @@ impl Rig {
         ease(&mut self.blush, goal.blush, body);
         ease(&mut self.ground_shadow, goal.ground_shadow, fast);
         ease(&mut self.arm_wave, goal.arm_wave, fast);
+        ease(&mut self.sip, goal.sip, med);
     }
 
     pub fn settled(&self, goal: &Rig) -> bool {
@@ -950,19 +954,23 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
             r.brow = 0.45 * after;
             r.blush = 0.35 + 0.35 * after;
         }
-        // Warms her hands on the mug, and drinks twice with her eyes closed.
+        // Looks into the distance with her coffee, and lifts it to her lips twice.
         Action::Coffee => {
-            let sips = coffee::SIPS.iter().any(|(from, to)| (*from..*to).contains(&t));
-            r.art = if sips { Art::CoffeeSip } else { Art::Coffee };
-            let drinks: f32 = coffee::SIPS.iter().map(|(from, to)| bump(t, from + 0.35, to - 0.25)).sum();
+            r.art = Art::Coffee;
+            let sip: f32 = coffee::SIPS
+                .iter()
+                .map(|(from, to)| smooth((t - from) / 1.1) * (1.0 - smooth((t - to + 1.1) / 1.1)))
+                .sum();
             let enjoys: f32 = coffee::SIPS.iter().map(|(_, to)| bump(t, *to, to + 2.4)).sum();
-            r.look = [0.15 * (t * 0.7).sin(), if sips { 0.15 } else { 0.30 - 0.30 * enjoys }];
-            r.head_look = [0.14 * (t * 0.7).sin(), -0.20 * drinks + 0.05 * enjoys];
-            r.tilt = 0.035 * (t * 0.9).sin() + 0.05 * enjoys;
+            let calm = 1.0 - sip;
+            r.sip = sip;
+            r.look = [0.25 * (t * 0.7).sin() * calm - 0.20 * sip, 0.05 * calm + 0.30 * sip];
+            r.head_look = [0.16 * (t * 0.7).sin() * calm - 0.10 * sip, 0.10 * sip - 0.08 * enjoys];
+            r.tilt = 0.03 * (t * 0.9).sin() * calm - 0.03 * sip + 0.05 * enjoys;
             r.lean = 0.0;
             r.hip = 0.0;
-            r.breath = (t * 1.5).sin() * (1.0 + 0.5 * enjoys);
-            r.blink = (0.96 * drinks.min(1.0)).max(0.90 * bump(t, 1.0, 2.6)).max(r.blink);
+            r.breath = (t * 1.5).sin() * (1.0 + 0.5 * enjoys) * (0.4 + 0.6 * calm);
+            r.blink = smooth((sip - 0.75) / 0.25).max(0.90 * bump(enjoys, 0.5, 1.5)).max(r.blink);
             r.brow = 0.35 * enjoys;
             r.blush = 0.30 + 0.45 * enjoys.min(1.0);
         }
@@ -1005,8 +1013,8 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
 }
 
 pub mod coffee {
-    /// From when to when the mug is at her lips, in seconds.
-    pub const SIPS: [(f32, f32); 2] = [(3.2, 5.8), (9.0, 11.8)];
+    /// From when to when she lifts the cup, drinks and puts it down again, in seconds.
+    pub const SIPS: [(f32, f32); 2] = [(2.4, 6.0), (8.6, 12.4)];
 }
 
 pub mod sneeze {
