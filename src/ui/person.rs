@@ -1,10 +1,11 @@
-//! Draws Sali's character artwork with the graphics card using cached OpenGL uniform locations.
+//! Draws Sali's character artwork with the graphics card using lazy on-demand texture loading
+//! (zero Girl textures decoded while running the default Liquid Pill) and cached uniform locations.
 
 use super::acting::Rig;
 use eframe::egui::{PaintCallback, Rect};
 use eframe::egui_glow::CallbackFn;
 use eframe::glow::{self, HasContext};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// Height of the visible area in art pixels, with room above her head for jumps & waving hands.
 const VIEW_HEIGHT: f32 = 1700.0;
@@ -13,10 +14,16 @@ const VIEW_HEIGHT: f32 = 1700.0;
 pub enum Art {
     #[default]
     Stand,
+    StandRelax,
+    Wave,
     Sit,
+    SitCozy,
+    SitWave,
     Back,
+    DragDangle,
     Scared,
     Fall,
+    Landed,
 }
 
 /// Where anatomical & facial landmarks sit in the 1024 x 1536 reference coordinate space.
@@ -28,18 +35,45 @@ struct Layout {
     bun: [f32; 3],
     skin_color: [f32; 3],
     eye_bias: [f32; 2],
+    wave_pivot: [f32; 4],
     /// Face angle (radians), then centre & half-size of both eyes and the mouth.
     face: Option<(f32, [f32; 8], [f32; 4])>,
 }
 
 impl Art {
+    pub const COUNT: usize = 11;
+    #[cfg(test)]
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Stand,
+        Self::StandRelax,
+        Self::Wave,
+        Self::Sit,
+        Self::SitCozy,
+        Self::SitWave,
+        Self::Back,
+        Self::DragDangle,
+        Self::Scared,
+        Self::Fall,
+        Self::Landed,
+    ];
+
+    pub fn is_sitting(self) -> bool {
+        matches!(self, Self::Sit | Self::SitCozy | Self::SitWave)
+    }
+
     fn png(self) -> &'static [u8] {
         match self {
             Self::Stand => include_bytes!("../../assets/stand.png"),
+            Self::StandRelax => include_bytes!("../../assets/stand_relax.png"),
+            Self::Wave => include_bytes!("../../assets/wave.png"),
             Self::Sit => include_bytes!("../../assets/sit.png"),
+            Self::SitCozy => include_bytes!("../../assets/sit_cozy.png"),
+            Self::SitWave => include_bytes!("../../assets/sit_wave.png"),
             Self::Back => include_bytes!("../../assets/back.png"),
+            Self::DragDangle => include_bytes!("../../assets/drag_dangle.png"),
             Self::Scared => include_bytes!("../../assets/scared.png"),
             Self::Fall => include_bytes!("../../assets/fall.png"),
+            Self::Landed => include_bytes!("../../assets/landed.png"),
         }
     }
 
@@ -53,6 +87,37 @@ impl Art {
                 bun: [350.0, 102.0, 125.0],
                 skin_color: [0.986, 0.764, 0.653],
                 eye_bias: [-0.34, -0.05],
+                wave_pivot: [0.0; 4],
+                face: Some((
+                    -0.255,
+                    [493.0, 286.0, 40.0, 25.5, 606.0, 256.0, 33.0, 24.5],
+                    [574.0, 350.0, 45.0, 12.5],
+                )),
+            },
+            Self::StandRelax => Layout {
+                ground: [480.0, 1516.0],
+                scale: 1.0,
+                hips_y: 850.0,
+                neck: [524.0, 442.0],
+                bun: [350.0, 102.0, 125.0],
+                skin_color: [0.986, 0.764, 0.653],
+                eye_bias: [-0.34, -0.05],
+                wave_pivot: [0.0; 4],
+                face: Some((
+                    -0.255,
+                    [493.0, 286.0, 40.0, 25.5, 606.0, 256.0, 33.0, 24.5],
+                    [574.0, 350.0, 45.0, 12.5],
+                )),
+            },
+            Self::Wave => Layout {
+                ground: [485.0, 1516.0],
+                scale: 1.0,
+                hips_y: 850.0,
+                neck: [524.0, 442.0],
+                bun: [350.0, 102.0, 125.0],
+                skin_color: [0.986, 0.764, 0.653],
+                eye_bias: [-0.34, -0.05],
+                wave_pivot: [736.0, 545.0, 185.0, 1.0],
                 face: Some((
                     -0.255,
                     [493.0, 286.0, 40.0, 25.5, 606.0, 256.0, 33.0, 24.5],
@@ -67,6 +132,37 @@ impl Art {
                 bun: [485.0, 155.0, 145.0],
                 skin_color: [0.954, 0.730, 0.616],
                 eye_bias: [0.0, 0.0],
+                wave_pivot: [0.0; 4],
+                face: Some((
+                    -0.018,
+                    [416.0, 478.0, 49.0, 33.0, 581.0, 476.0, 49.0, 33.0],
+                    [500.5, 584.0, 67.0, 15.0],
+                )),
+            },
+            Self::SitCozy => Layout {
+                ground: [515.0, 1460.0],
+                scale: 0.72,
+                hips_y: 1180.0,
+                neck: [472.0, 675.0],
+                bun: [555.0, 155.0, 150.0],
+                skin_color: [0.954, 0.730, 0.616],
+                eye_bias: [-0.22, -0.10],
+                wave_pivot: [0.0; 4],
+                face: Some((
+                    0.268,
+                    [426.0, 456.0, 49.0, 34.0, 579.0, 498.0, 47.0, 33.0],
+                    [474.0, 566.0, 62.0, 15.0],
+                )),
+            },
+            Self::SitWave => Layout {
+                ground: [512.0, 1456.0],
+                scale: 0.74,
+                hips_y: 1170.0,
+                neck: [500.0, 685.0],
+                bun: [485.0, 155.0, 145.0],
+                skin_color: [0.954, 0.730, 0.616],
+                eye_bias: [0.0, 0.0],
+                wave_pivot: [232.0, 825.0, 275.0, -1.0],
                 face: Some((
                     -0.018,
                     [416.0, 478.0, 49.0, 33.0, 581.0, 476.0, 49.0, 33.0],
@@ -81,17 +177,33 @@ impl Art {
                 bun: [600.0, 125.0, 145.0],
                 skin_color: [0.0, 0.0, 0.0],
                 eye_bias: [0.0, 0.0],
+                wave_pivot: [0.0; 4],
                 face: None,
+            },
+            Self::DragDangle => Layout {
+                ground: [512.0, 1490.0],
+                scale: 0.94,
+                hips_y: 865.0,
+                neck: [535.0, 475.0],
+                bun: [415.0, 118.0, 130.0],
+                skin_color: [0.960, 0.735, 0.620],
+                eye_bias: [0.12, -0.05],
+                wave_pivot: [0.0; 4],
+                face: Some((
+                    -0.108,
+                    [504.0, 335.0, 41.0, 29.0, 614.0, 323.0, 35.0, 28.0],
+                    [580.0, 405.0, 28.0, 12.0],
+                )),
             },
             Self::Scared => Layout {
                 ground: [514.0, 1465.0],
-                // Her head is as big as in the other pictures.
                 scale: 0.95,
                 hips_y: 885.0,
                 neck: [518.0, 520.0],
                 bun: [435.0, 145.0, 130.0],
                 skin_color: [0.960, 0.735, 0.620],
                 eye_bias: [0.0, -0.05],
+                wave_pivot: [0.0; 4],
                 face: Some((
                     0.02,
                     [478.0, 382.0, 43.0, 33.0, 596.0, 385.0, 38.0, 32.0],
@@ -100,16 +212,32 @@ impl Art {
             },
             Self::Fall => Layout {
                 ground: [525.0, 1480.0],
-                scale: 0.965,
+                scale: 0.94,
                 hips_y: 900.0,
                 neck: [520.0, 575.0],
                 bun: [435.0, 185.0, 145.0],
                 skin_color: [0.960, 0.735, 0.620],
                 eye_bias: [0.0, 0.12],
+                wave_pivot: [0.0; 4],
                 face: Some((
                     0.04,
                     [482.0, 448.0, 44.0, 35.0, 598.0, 455.0, 38.0, 33.0],
                     [540.0, 535.0, 44.0, 24.0],
+                )),
+            },
+            Self::Landed => Layout {
+                ground: [512.0, 1454.0],
+                scale: 0.74,
+                hips_y: 1120.0,
+                neck: [498.0, 635.0],
+                bun: [455.0, 175.0, 140.0],
+                skin_color: [0.954, 0.730, 0.616],
+                eye_bias: [0.0, 0.0],
+                wave_pivot: [0.0; 4],
+                face: Some((
+                    -0.015,
+                    [434.0, 462.0, 46.0, 33.0, 566.0, 460.0, 46.0, 33.0],
+                    [500.0, 558.0, 40.0, 16.0],
                 )),
             },
         }
@@ -151,13 +279,15 @@ struct Uniforms {
     brow: Option<glow::UniformLocation>,
     blush: Option<glow::UniformLocation>,
     ground_shadow: Option<glow::UniformLocation>,
+    wave_pivot: Option<glow::UniformLocation>,
+    arm_wave: Option<glow::UniformLocation>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Person {
     program: glow::Program,
     vertices: glow::VertexArray,
-    art: [glow::Texture; 5],
+    art: Arc<Mutex<[Option<glow::Texture>; Art::COUNT]>>,
     u: Uniforms,
 }
 
@@ -227,13 +357,6 @@ impl Person {
             if !gl.get_program_link_status(program) {
                 return Err(gl.get_program_info_log(program));
             }
-            let art = [
-                load(gl, Art::Stand)?,
-                load(gl, Art::Sit)?,
-                load(gl, Art::Back)?,
-                load(gl, Art::Scared)?,
-                load(gl, Art::Fall)?,
-            ];
             let loc = |name| gl.get_uniform_location(program, name);
             let u = Uniforms {
                 art: loc("art"),
@@ -269,23 +392,25 @@ impl Person {
                 brow: loc("brow"),
                 blush: loc("blush"),
                 ground_shadow: loc("ground_shadow"),
+                wave_pivot: loc("wave_pivot"),
+                arm_wave: loc("arm_wave"),
             };
             Ok(Self {
                 program,
                 vertices: gl.create_vertex_array()?,
-                art,
+                art: Arc::new(Mutex::new([None; Art::COUNT])),
                 u,
             })
         }
     }
 
-    pub fn paint(self, rect: Rect, pixels_per_point: f32, rig: Rig) -> PaintCallback {
+    pub fn paint(&self, rect: Rect, pixels_per_point: f32, rig: Rig) -> PaintCallback {
         let half = VIEW_HEIGHT / 2.0;
         let pixel = VIEW_HEIGHT / (rect.height() * pixels_per_point);
         let half_view = [half * rect.width() / rect.height(), half];
         let facing = rig.turn.cos();
         let turn_sin = rig.turn.sin();
-        let art = if facing < 0.0 && rig.art == Art::Stand {
+        let art = if facing < 0.0 && matches!(rig.art, Art::Stand | Art::StandRelax | Art::Wave) {
             Art::Back
         } else {
             rig.art
@@ -297,14 +422,28 @@ impl Person {
         let face_rot = [angle.cos(), angle.sin()];
         let has_face = if at_art.face.is_some() { 1.0 } else { 0.0 };
         let u = self.u;
+        let program = self.program;
+        let vertices = self.vertices;
+        let textures = Arc::clone(&self.art);
 
         let draw = move |gl: &glow::Context| {
             // SAFETY: egui calls this with its context current and restores its own state after.
             unsafe {
-                gl.use_program(Some(self.program));
-                gl.bind_vertex_array(Some(self.vertices));
+                let mut slots = textures.lock().unwrap();
+                let tex = match slots[art as usize] {
+                    Some(t) => t,
+                    None => {
+                        let Ok(loaded) = load(gl, art) else { return };
+                        slots[art as usize] = Some(loaded);
+                        loaded
+                    }
+                };
+                drop(slots);
+
+                gl.use_program(Some(program));
+                gl.bind_vertex_array(Some(vertices));
                 gl.active_texture(glow::TEXTURE0);
-                gl.bind_texture(glow::TEXTURE_2D, Some(self.art[art as usize]));
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
                 gl.uniform_1_i32(u.art.as_ref(), 0);
 
                 for (loc, [x, y]) in [
@@ -328,6 +467,7 @@ impl Person {
                 }
                 gl.uniform_4_f32_slice(u.eyes.as_ref(), &eyes);
                 gl.uniform_4_f32_slice(u.mouth.as_ref(), &mouth);
+                gl.uniform_4_f32_slice(u.wave_pivot.as_ref(), &at_art.wave_pivot);
 
                 for (loc, value) in [
                     (u.has_face, has_face),
@@ -349,6 +489,7 @@ impl Person {
                     (u.brow, rig.brow),
                     (u.blush, rig.blush),
                     (u.ground_shadow, rig.ground_shadow),
+                    (u.arm_wave, rig.arm_wave),
                 ] {
                     gl.uniform_1_f32(loc.as_ref(), value);
                 }

@@ -1,7 +1,8 @@
-//! Sali on the desktop: natural head-and-eye cursor tracking, instant scared pick-up reaction,
-//! expressive free-fall gravity drop back to the floor, head-pats and low-power rest.
+//! Sali on the desktop: natural head-and-eye cursor tracking, hover & idle hand-waving,
+//! comfortable seated interactions (no forced standing on click!), multiple standing/sitting
+//! poses, collar-dangling/scared drag reactions, and clear free-fall crash-landings.
 
-use super::acting::{landing_time, Action, Mood, Rig, pose};
+use super::acting::{Action, Mood, Rig, landing_time, pose};
 use super::person::{Art, Person};
 use super::theme::{self, bold};
 use crate::windows;
@@ -15,21 +16,35 @@ use std::time::Duration;
 /// How big she is. Her window and everything around her follow from this.
 const SCALE: f32 = 0.85;
 pub const SIZE: Vec2 = vec2(240.0 * SCALE, 440.0 * SCALE);
-const IDLE: [Action; 5] = [
+
+/// Small, natural idle micro-actions she performs on her own (both while sitting and standing!),
+/// including occasional friendly hand-waves.
+const SMALL_IDLES: [Action; 6] = [
+    Action::Tilt,
+    Action::Wave,
+    Action::Sway,
     Action::LookAround,
     Action::Stretch,
-    Action::Spin,
-    Action::Jump,
-    Action::Dance,
+    Action::Wave,
 ];
-const IDLE_GAP: f64 = 14.0;
-const REST_AFTER: f64 = 6.0;
-const CHANGE: f64 = 0.34;
-/// Satisfying cartoon-physics gravity so her falling pose is clearly visible as she drops!
-const GRAVITY: f32 = 1950.0;
+/// Fun active showcase moves triggered on right-click.
+const SHOWCASE: [Action; 6] = [
+    Action::Wave,
+    Action::Dance,
+    Action::Jump,
+    Action::Spin,
+    Action::Stretch,
+    Action::LookAround,
+];
+
+const IDLE_GAP: f64 = 13.0;
+const HOVER_WAVE_COOLDOWN: f64 = 3.6;
+const CHANGE: f64 = 0.32;
+/// Floaty cartoon gravity so her wind-blown falling animation is clearly visible all the way down!
+const GRAVITY: f32 = 1360.0;
+const MAX_FALL_SPEED: f32 = 960.0;
 const BLINK_GAPS: [f64; 6] = [3.4, 4.9, 2.7, 5.6, 3.8, 4.3];
 
-#[derive(Default)]
 pub struct Avatar {
     person: Option<Person>,
     rig: Rig,
@@ -38,9 +53,17 @@ pub struct Avatar {
     prev_lift: f32,
     action: Option<(Action, f64)>,
     last_action_end: f64,
+    last_hover_wave: f64,
     changing: Option<f64>,
-    needed: f64,
+
+    /// Natural autonomous posture state: sitting is completely fine when clicked or hovered!
+    seated: bool,
+    alt_pose: bool,
+    next_posture_shift: f64,
+    next_variant_shift: f64,
+
     idle_turn: usize,
+    showcase_turn: usize,
     hovered: bool,
     passthrough: bool,
 
@@ -51,10 +74,10 @@ pub struct Avatar {
     attention: f32,
     prev_aim_x: f32,
 
-    /// Global + egui dual grab tracking so even a fast upward flick catches 100% of the time!
     press_anchor: Option<(Pos2, Pos2, bool)>,
     was_down: bool,
     carrying: bool,
+    carry_panicked: bool,
     os_drag: bool,
     grab_offset: Vec2,
     carry_pos: Option<Pos2>,
@@ -72,39 +95,101 @@ pub struct Avatar {
     pat_until: f64,
 }
 
+impl Default for Avatar {
+    fn default() -> Self {
+        Self {
+            person: None,
+            rig: Rig::default(),
+            hair_vel: [0.0; 2],
+            prev_head_x: 0.0,
+            prev_lift: 0.0,
+            action: None,
+            last_action_end: 0.0,
+            last_hover_wave: -10.0,
+            changing: None,
+            seated: false,
+            alt_pose: false,
+            next_posture_shift: 0.0,
+            next_variant_shift: 0.0,
+            idle_turn: 0,
+            showcase_turn: 0,
+            hovered: false,
+            passthrough: false,
+            next_blink: 0.0,
+            blink_step: 0,
+            last_cursor_px: None,
+            cursor_moved_at: 0.0,
+            attention: 1.0,
+            prev_aim_x: 0.0,
+            press_anchor: None,
+            was_down: false,
+            carrying: false,
+            carry_panicked: false,
+            os_drag: false,
+            grab_offset: Vec2::ZERO,
+            carry_pos: None,
+            drag_vel: [0.0; 2],
+            swing: 0.0,
+            swing_vel: 0.0,
+            falling: false,
+            fall_pos: Pos2::ZERO,
+            fall_vel: [0.0; 2],
+            landed: None,
+            last_mouse_x: None,
+            pat_charge: 0.0,
+            pat_until: 0.0,
+        }
+    }
+}
+
 impl Avatar {
     pub fn new(person: Person) -> Self {
         Self {
             person: Some(person),
-            attention: 1.0,
             ..Default::default()
         }
     }
 
     pub fn play(&mut self, action: Action, now: f64) {
+        if action.requires_standing() {
+            self.seated = false;
+            self.next_posture_shift = now + 26.0;
+        } else if action == Action::Sit {
+            self.seated = true;
+            self.next_posture_shift = now + 38.0;
+        }
         self.action = Some((action, now));
         self.rig.turn = 0.0;
     }
 
-    fn next_idle(&mut self) -> Action {
-        self.idle_turn += 1;
-        IDLE[(self.idle_turn - 1) % IDLE.len()]
+    fn next_small_idle(&mut self) -> Action {
+        self.idle_turn = self.idle_turn.wrapping_add(1);
+        SMALL_IDLES[(self.idle_turn - 1) % SMALL_IDLES.len()]
+    }
+
+    fn next_showcase(&mut self) -> Action {
+        self.showcase_turn = self.showcase_turn.wrapping_add(1);
+        SHOWCASE[(self.showcase_turn - 1) % SHOWCASE.len()]
     }
 
     pub fn body(&self) -> Vec2 {
         SCALE
             * match self.rig.art {
-                Art::Sit => vec2(162.0, 268.0),
-                Art::Scared | Art::Fall => vec2(190.0, 350.0),
+                Art::Sit | Art::SitCozy | Art::SitWave => vec2(166.0, 268.0),
+                Art::Landed => vec2(194.0, 264.0),
+                Art::DragDangle => vec2(142.0, 386.0),
+                Art::Scared | Art::Fall => vec2(192.0, 354.0),
+                Art::Wave => vec2(158.0, 394.0),
                 _ => vec2(134.0, 394.0),
             }
     }
 
     pub fn mouth_above_feet(&self) -> f32 {
         SCALE
-            * match self.rig.art {
-                Art::Sit => 167.0,
-                _ => 303.0,
+            * if self.rig.art.is_sitting() || self.rig.art == Art::Landed {
+                167.0
+            } else {
+                303.0
             }
     }
 
@@ -169,7 +254,7 @@ impl Avatar {
         self.hair_vel[0] -= impulse_x;
         self.hair_vel[1] += impulse_y;
         if self.falling {
-            self.hair_vel[1] -= 24.0 * dt;
+            self.hair_vel[1] -= 26.0 * dt;
         }
 
         let step = dt.min(0.033);
@@ -196,13 +281,17 @@ impl Avatar {
         start_ptr: Pos2,
         win_min: Pos2,
         os_drag: bool,
+        now: f64,
         passthrough_changed: &mut bool,
     ) {
         self.carrying = true;
+        self.carry_panicked = true;
         self.falling = false;
         self.landed = None;
         self.action = None;
         self.changing = None;
+        self.seated = false;
+        self.next_posture_shift = now + 24.0;
         self.rig.art = Art::Scared;
         self.os_drag = os_drag;
         self.grab_offset = start_ptr - win_min + vec2(0.0, 10.0);
@@ -226,7 +315,7 @@ impl Avatar {
         let (now, dt, window, local_ptr) = ui.input(|i| {
             (
                 i.time,
-                i.stable_dt.clamp(0.001, 0.06),
+                i.stable_dt.clamp(0.001, 0.05),
                 i.viewport().outer_rect,
                 i.pointer.interact_pos(),
             )
@@ -235,24 +324,30 @@ impl Avatar {
         let desktop_mouse = cursor_px.map(|(x, y)| pos2(x as f32, y as f32) / scale);
         let mut passthrough_changed = false;
 
+        // Initialize natural posture timers on first frame.
+        if self.next_posture_shift == 0.0 {
+            self.next_posture_shift = now + 18.0;
+            self.next_variant_shift = now + 14.0;
+        }
+
         let body = self.body();
         let hit_now = if let (Some(win), Some(mouse)) = (window, desktop_mouse) {
             let feet = win.center_bottom();
             let hit_box = Rect::from_min_max(
-                feet - vec2(body.x * 0.54, body.y),
-                feet + vec2(body.x * 0.54, 0.0),
+                feet - vec2(body.x * 0.55, body.y),
+                feet + vec2(body.x * 0.55, 0.0),
             );
             hit_box.contains(mouse)
         } else {
             response.hovered()
         };
 
-        // Global + local press anchor so fast upward yanks outside the 240x440 window always catch!
         let os_down = windows::primary_mouse_down();
         let any_down = pressed || (os_down && (hit_now || self.press_anchor.is_some()));
         let win_min = window.map_or(Pos2::ZERO, |w| w.min);
         let current_ptr = if os_down {
-            desktop_mouse.unwrap_or_else(|| win_min + local_ptr.map_or(SIZE * 0.5, |p| p.to_vec2()))
+            desktop_mouse
+                .unwrap_or_else(|| win_min + local_ptr.map_or(SIZE * 0.5, |p| p.to_vec2()))
         } else {
             win_min + local_ptr.map_or(SIZE * 0.5, |p| p.to_vec2())
         };
@@ -270,11 +365,11 @@ impl Avatar {
                 let (p0, w0, os) = self
                     .press_anchor
                     .unwrap_or((current_ptr, win_min, os_down));
-                self.begin_carry(ui, p0, w0, os, &mut passthrough_changed);
+                self.begin_carry(ui, p0, w0, os, now, &mut passthrough_changed);
             } else if let Some((p0, w0, os)) = self.press_anchor
                 && current_ptr.distance(p0) > 4.5
             {
-                self.begin_carry(ui, p0, w0, os, &mut passthrough_changed);
+                self.begin_carry(ui, p0, w0, os, now, &mut passthrough_changed);
             }
         }
 
@@ -294,7 +389,7 @@ impl Avatar {
                 };
                 let raw_vx = (target.x - prev.x) / dt;
                 let raw_vy = (target.y - prev.y) / dt;
-                let blend = 1.0 - (-dt * 20.0).exp();
+                let blend = 1.0 - (-dt * 18.0).exp();
                 self.drag_vel[0] += (raw_vx - self.drag_vel[0]) * blend;
                 self.drag_vel[1] += (raw_vy - self.drag_vel[1]) * blend;
                 self.carry_pos = Some(target);
@@ -303,12 +398,21 @@ impl Avatar {
                         .send_viewport_cmd(ViewportCommand::OuterPosition(target));
                 }
 
+                // Hysteresis switch between panicked flailing (`Scared`) when yanked fast/upward
+                // and limp collar-dangling (`DragDangle`) when held gently suspended!
+                let speed = (self.drag_vel[0].powi(2) + self.drag_vel[1].powi(2)).sqrt();
+                if speed > 290.0 || self.drag_vel[1] < -130.0 {
+                    self.carry_panicked = true;
+                } else if speed < 150.0 && self.drag_vel[1] > -45.0 {
+                    self.carry_panicked = false;
+                }
+
                 let drive = (-self.drag_vel[0] / 440.0).clamp(-1.6, 1.6);
                 let s_acc = (drive - self.swing) * 48.0 - self.swing_vel * 5.4;
                 self.swing_vel += s_acc * dt;
                 self.swing = (self.swing + self.swing_vel * dt).clamp(-1.25, 1.25);
             } else {
-                // Dropped! Enter her dedicated `Art::Fall` free-fall action back down to the floor!
+                // Released! Drop her back down to the floor with clear cartoon free-fall (`Art::Fall`)!
                 self.carrying = false;
                 self.press_anchor = None;
                 let drop_at = self
@@ -321,20 +425,22 @@ impl Avatar {
                     .x
                     .clamp(scr.left() - 40.0, (scr.right() - SIZE.x + 40.0).max(scr.left()));
 
-                if drop_at.y < floor_y - 2.0 {
+                if drop_at.y < floor_y - 3.0 {
                     self.falling = true;
                     self.rig.art = Art::Fall;
                     self.fall_pos = pos2(clamped_x, drop_at.y);
+                    // Clamp initial downward speed so she visibly falls through the air instead
+                    // of flashing instantaneously to the bottom!
                     self.fall_vel = [
-                        (self.drag_vel[0] * 0.35).clamp(-480.0, 480.0),
-                        self.drag_vel[1].max(-140.0),
+                        (self.drag_vel[0] * 0.30).clamp(-380.0, 380.0),
+                        self.drag_vel[1].clamp(-160.0, 140.0),
                     ];
                 } else {
                     let on_floor = pos2(clamped_x, floor_y);
                     self.rig.art = Art::Stand;
                     ui.ctx()
                         .send_viewport_cmd(ViewportCommand::OuterPosition(on_floor));
-                    self.landed = Some((now, 0.50));
+                    self.landed = Some((now, 0.40));
                     self.blink_step = 4;
                     self.next_blink = now + 0.05;
                 }
@@ -348,16 +454,19 @@ impl Avatar {
             let min_x = scr.left() - 40.0;
             let max_x = (scr.right() - SIZE.x + 40.0).max(min_x);
 
-            self.fall_vel[1] = (self.fall_vel[1] + GRAVITY * dt).min(1550.0);
-            self.fall_vel[0] *= (-dt * 3.0).exp();
+            self.fall_vel[1] = (self.fall_vel[1] + GRAVITY * dt).min(MAX_FALL_SPEED);
+            self.fall_vel[0] *= (-dt * 2.8).exp();
             self.fall_pos.x = (self.fall_pos.x + self.fall_vel[0] * dt).clamp(min_x, max_x);
             self.fall_pos.y += self.fall_vel[1] * dt;
 
             if self.fall_pos.y >= floor_y {
                 self.fall_pos.y = floor_y;
                 self.falling = false;
-                let impact = (self.fall_vel[1] / 850.0).clamp(0.35, 1.30);
+                // Any noticeable drop triggers the dedicated splayed-legs `Art::Landed` crash pose!
+                let impact = (self.fall_vel[1] / 620.0).clamp(0.55, 1.30);
                 self.landed = Some((now, impact));
+                self.seated = false;
+                self.next_posture_shift = now + 24.0;
                 self.hair_vel[1] += 5.5 * impact;
                 self.blink_step = 4;
                 self.next_blink = now + 0.04;
@@ -407,7 +516,7 @@ impl Avatar {
         if let (Some(window), Some(mouse)) = (window, desktop_mouse) {
             let feet = window.center_bottom();
             let head_anchor = feet - vec2(0.0, body.y * 0.78);
-            mouse_near = mouse.distance(head_anchor) < 320.0;
+            mouse_near = mouse.distance(head_anchor) < 340.0;
 
             let idle_cursor = now - self.cursor_moved_at;
             let target_att = if hovered || idle_cursor < 2.8 {
@@ -464,7 +573,7 @@ impl Avatar {
         }
 
         if self.carrying {
-            mood.carrying = Some((self.drag_vel, self.swing));
+            mood.carrying = Some((self.drag_vel, self.swing, self.carry_panicked));
         } else if self.falling {
             mood.falling = Some(self.fall_vel);
         }
@@ -475,25 +584,44 @@ impl Avatar {
             self.action = None;
             self.last_action_end = now;
         }
+
+        // Autonomous natural posture & pose-variant life:
+        // Clicking or hovering her does NOT force her to stand up! She sits or stands naturally,
+        // shifting comfortably between pose variants (`Stand`/`StandRelax` and `Sit`/`SitCozy`).
         let busy = mood.asking
             || mood.thinking
             || mood.talking
+            || mood.listening
             || self.in_air()
             || mood.landing.is_some()
             || mood.patting > 0.05;
-        if busy || hovered || self.action.is_some() || !mood.resting {
-            self.needed = now;
-        }
-        mood.resting = now - self.needed > REST_AFTER;
 
+        if !self.in_air() && mood.landing.is_none() && self.action.is_none() && self.changing.is_none() {
+            if now >= self.next_variant_shift {
+                self.alt_pose = !self.alt_pose;
+                self.next_variant_shift = now + if self.seated { 22.0 } else { 17.0 };
+            }
+            if mood.sleepy && !busy {
+                self.seated = true;
+            } else if now >= self.next_posture_shift && !hovered {
+                self.seated = !self.seated;
+                self.next_posture_shift = now + if self.seated { 36.0 } else { 22.0 };
+            }
+        }
+        mood.resting = self.seated;
+        mood.alt_pose = self.alt_pose;
+
+        // Right-click triggers fun active showcase moves; hovering triggers a real visual hand-wave
+        // (from her current sitting OR standing posture!); idle triggers subtle small actions & waves!
         if !self.in_air() && response.secondary_clicked() {
-            let action = self.next_idle();
+            let action = self.next_showcase();
             self.play(action, now);
         } else if self.action.is_none() && !busy {
-            if hovered && !self.hovered {
-                self.play(Action::Greet, now);
-            } else if !mood.resting && now - self.last_action_end > IDLE_GAP {
-                let action = self.next_idle();
+            if hovered && !self.hovered && now - self.last_hover_wave > HOVER_WAVE_COOLDOWN {
+                self.last_hover_wave = now;
+                self.play(Action::Wave, now);
+            } else if !mood.sleepy && now - self.last_action_end > IDLE_GAP {
+                let action = self.next_small_idle();
                 self.play(action, now);
             }
         }
@@ -503,7 +631,7 @@ impl Avatar {
         let mut goal = pose((now % 3600.0) as f32, look, mood, playing);
         if hovered && !self.in_air() {
             goal.blush = goal.blush.max(0.28);
-            goal.smile = goal.smile.max(0.38);
+            goal.smile = goal.smile.max(0.40);
         }
         if goal.turn == 0.0 && self.rig.turn > PI {
             self.rig.turn -= TAU;
@@ -514,16 +642,34 @@ impl Avatar {
         let (auto_blink, blink_soon) = self.update_blink(now);
         self.rig.blink = auto_blink.max(goal.blink).clamp(0.0, 1.0);
 
-        if self.carrying {
-            self.rig.art = Art::Scared;
-            self.changing = None;
+        // Instant pose transitions for air/landing/same-posture variants; crouch transition only
+        // when standing up from sitting or sitting down from standing!
+        let desired_art = if self.carrying {
+            if self.carry_panicked {
+                Art::Scared
+            } else {
+                Art::DragDangle
+            }
         } else if self.falling {
-            self.rig.art = Art::Fall;
+            Art::Fall
+        } else {
+            goal.art
+        };
+
+        let stand_sit_change = self.rig.art.is_sitting() != desired_art.is_sitting()
+            && !matches!(
+                self.rig.art,
+                Art::Scared | Art::DragDangle | Art::Fall | Art::Landed
+            )
+            && !matches!(
+                desired_art,
+                Art::Scared | Art::DragDangle | Art::Fall | Art::Landed
+            );
+
+        if !stand_sit_change {
+            self.rig.art = desired_art;
             self.changing = None;
-        } else if matches!(self.rig.art, Art::Scared | Art::Fall) {
-            self.rig.art = goal.art;
-            self.changing = None;
-        } else if goal.art != self.rig.art && self.changing.is_none() {
+        } else if self.changing.is_none() {
             self.changing = Some(now);
         }
 
@@ -531,21 +677,23 @@ impl Avatar {
         if let Some(start) = self.changing {
             let t = (now - start) / CHANGE;
             if t > 0.5 {
-                self.rig.art = goal.art;
-                shown.art = goal.art;
+                self.rig.art = desired_art;
+                shown.art = desired_art;
             }
             if t > 1.0 {
                 self.changing = None;
             } else {
-                shown.stretch *= 1.0 - 0.28 * (t as f32 * PI).sin();
+                shown.stretch *= 1.0 - 0.26 * (t as f32 * PI).sin();
             }
         }
 
-        if let Some(person) = self.person {
+        if let Some(person) = &self.person {
             ui.painter().add(person.paint(rect, scale, shown));
         }
 
-        if self.carrying || self.falling {
+        if self.carrying {
+            self.emote(ui, rect, if self.carry_panicked { "!!" } else { "?!" }, now);
+        } else if self.falling {
             self.emote(ui, rect, "!!", now);
         } else if mood.asking {
             self.bubble(ui, rect, "!");
@@ -553,9 +701,9 @@ impl Avatar {
             self.bubble(ui, rect, ["·", "··", "···"][(now * 2.5) as usize % 3]);
         } else if mood.patting > 0.2 {
             self.emote(ui, rect, "♥", now);
-        } else if matches!(self.action, Some((Action::Dance, _))) {
+        } else if matches!(self.action, Some((Action::Dance | Action::Sway, _))) {
             self.emote(ui, rect, "♪", now);
-        } else if mood.landing.is_some_and(|(t, _)| t < 1.5) {
+        } else if mood.landing.is_some_and(|(t, imp)| imp > 0.48 && t < 1.55) {
             self.emote(ui, rect, "?!", now);
         }
 
@@ -572,10 +720,10 @@ impl Avatar {
             || !settled;
         let delay_ms = if active {
             16
-        } else if !mood.resting || hovered || mouse_near {
-            45
+        } else if hovered || mouse_near {
+            36
         } else {
-            100
+            75
         };
         ui.ctx()
             .request_repaint_after(Duration::from_millis(delay_ms));
@@ -669,7 +817,45 @@ mod tests {
     }
 
     #[test]
-    fn lifting_up_shows_scared_pose_and_releasing_shows_fall_to_floor() {
+    fn clicking_while_sitting_keeps_her_comfortably_seated() {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx);
+        let mut avatar = Avatar::default();
+        avatar.seated = true;
+        avatar.rig.art = Art::Sit;
+
+        let moved = Event::PointerMoved(pos2(100.0, 250.0));
+        let down = Event::PointerButton {
+            pos: pos2(100.0, 250.0),
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        };
+        let up = Event::PointerButton {
+            pos: pos2(100.0, 250.0),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        };
+        let mut clicked = false;
+        for (i, events) in [vec![moved], vec![down], vec![up], vec![]].into_iter().enumerate() {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+                time: Some(5.0 + i as f64 * 0.04),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                clicked |= avatar.show(ui, Mood::default()).0;
+            });
+            output.textures_delta.clear();
+        }
+        assert!(clicked);
+        assert!(avatar.seated && avatar.rig.art.is_sitting());
+    }
+
+    #[test]
+    fn lifting_up_shows_drag_pose_and_releasing_falls_into_crash_landed_pose() {
         let ctx = Context::default();
         crate::ui::theme::install(&ctx);
         let mut avatar = Avatar::default();
@@ -690,17 +876,23 @@ mod tests {
             vec![moved(120.0, 30.0)],
             vec![btn(120.0, 30.0, false)],
         ];
-        let mut saw_scared = false;
+        let mut saw_drag_pose = false;
         let mut saw_fall = false;
-        let mut saw_land = false;
+        let mut saw_crash_land = false;
 
         for (i, events) in drag_frames
             .iter()
             .cloned()
-            .chain((0..95).map(|_| Vec::new()))
+            .chain((0..140).map(|_| Vec::new()))
             .enumerate()
         {
-            let at = high_spot + [vec2(110.0, 120.0), vec2(110.0, 120.0), vec2(115.0, 70.0), vec2(120.0, 30.0)][i.min(3)];
+            let at = high_spot
+                + [
+                    vec2(110.0, 120.0),
+                    vec2(110.0, 120.0),
+                    vec2(115.0, 70.0),
+                    vec2(120.0, 30.0),
+                ][i.min(3)];
             windows::PRETEND.set(Some(((at.x as i32, at.y as i32), (1..4).contains(&i))));
             let mut input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
@@ -715,21 +907,20 @@ mod tests {
                 .outer_rect = Some(Rect::from_min_size(high_spot, SIZE));
             let mut output = ctx.run_ui(input, |ui| {
                 clicked += avatar.show(ui, Mood::default()).0 as usize;
-                saw_scared |= avatar.carrying && avatar.rig.art == Art::Scared;
+                saw_drag_pose |= avatar.carrying
+                    && matches!(avatar.rig.art, Art::Scared | Art::DragDangle);
                 saw_fall |= avatar.falling && avatar.rig.art == Art::Fall;
-                saw_land |= avatar.landed.is_some();
+                saw_crash_land |= avatar.rig.art == Art::Landed;
             });
             output.textures_delta.clear();
         }
         windows::PRETEND.set(None);
         assert_eq!(clicked, 0);
-        assert!(saw_scared, "dragging up must switch to scared pose");
+        assert!(saw_drag_pose, "dragging must switch to scared or dangle pose");
         assert!(saw_fall, "dropping must switch to falling pose");
-        assert!(saw_land, "reaching the floor must play landing bounce");
+        assert!(saw_crash_land, "touchdown must show crash-landed pose, not sit.png");
     }
 
-    /// A fast drag outruns her window. The window library then says that the mouse left, and
-    /// leaves out that the button was released.
     #[test]
     fn she_always_falls_after_a_fast_drag() {
         lost_release(false);
@@ -778,7 +969,6 @@ mod tests {
         };
         frame(&mut avatar, start, false, vec![Event::PointerMoved(local)]);
         if flick {
-            // She only hears of it when the button is up again.
             frame(&mut avatar, start, false, vec![press, Event::PointerGone]);
             for _ in 0..30 {
                 frame(&mut avatar, start + vec2(300.0, 0.0), false, vec![]);
@@ -799,12 +989,11 @@ mod tests {
         assert!(avatar.carrying && held.y < 150.0);
 
         let mut landed = held;
-        for _ in 0..120 {
+        for _ in 0..160 {
             landed = frame(&mut avatar, high, false, vec![]);
         }
         assert!(!avatar.in_air() && landed.y > held.y + 100.0);
 
-        // The mouse passes over her again, with no button down.
         for i in 0..30 {
             let at = local + vec2(i as f32, 0.0);
             let mouse = window_point(landed, at);
@@ -817,7 +1006,7 @@ mod tests {
     #[test]
     fn every_pose_fits_her_window() {
         let mut avatar = Avatar::default();
-        for art in [Art::Stand, Art::Sit, Art::Back, Art::Scared, Art::Fall] {
+        for art in Art::ALL {
             avatar.rig.art = art;
             let body = avatar.body();
             assert!(body.x < SIZE.x && body.y < SIZE.y - 20.0, "{art:?}");

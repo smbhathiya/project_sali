@@ -43,6 +43,8 @@ uniform float smile;        // -0.5 worried .. +1.0 happy Duchenne smile
 uniform float brow;         // -1.0 worried/knit .. +1.0 raised/curious
 uniform float blush;        // 0.0 .. 1.0 warm rosy cheek glow
 uniform float ground_shadow;// 1.0 on the floor .. 0.0 when lifted high into the air
+uniform vec4 wave_pivot;    // (pivot_x, pivot_y, radius, side_sign: +1 right / -1 left / 0 none)
+uniform float arm_wave;     // waving forearm rotation angle in radians
 
 vec2 apply_rot(vec2 cs, vec2 v) {
     return vec2(cs.x * v.x - cs.y * v.y, cs.y * v.x + cs.x * v.y);
@@ -77,6 +79,22 @@ vec4 sali(vec2 p) {
     float chest = upper * smoothstep(neck.y - 80.0 / scale, neck.y + 60.0 / scale, q.y);
     q.y += breath * 3.8 / scale * upper;
     q.x -= (q.x - neck.x) * (0.0085 * breath * chest);
+
+    // Real-time waving forearm & hand articulation around her wrist/elbow pivot!
+    if (abs(wave_pivot.w) > 0.5 && abs(arm_wave) > 0.001) {
+        float side_gate = wave_pivot.w > 0.0
+            ? smoothstep(wave_pivot.x - 30.0, wave_pivot.x - 4.0, q.x)
+            : smoothstep(wave_pivot.x + 62.0, wave_pivot.x + 20.0, q.x);
+        float r_arm = length(q - wave_pivot.xy) / max(wave_pivot.z, 1.0);
+        float w_arm = side_gate
+                    * (1.0 - smoothstep(0.76, 1.16, r_arm))
+                    * smoothstep(wave_pivot.y + 42.0, wave_pivot.y - 26.0, q.y);
+        if (w_arm > 0.002) {
+            float ang = -arm_wave * w_arm;
+            vec2 cs_w = vec2(cos(ang), sin(ang));
+            q = wave_pivot.xy + apply_rot(cs_w, q - wave_pivot.xy);
+        }
+    }
 
     // Smooth neck & 3D head articulation (head & neck carry most of the gaze, like a real human).
     float w_head = smoothstep(neck.y + 65.0 / scale, neck.y - 60.0 / scale, q.y);
