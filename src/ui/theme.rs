@@ -194,7 +194,6 @@ pub mod icon {
     pub const HEART: char = '\u{EB51}';
     pub const STAR: char = '\u{E735}';
     pub const GAME: char = '\u{E7FC}';
-    pub const DROP: char = '\u{EB42}';
     pub const PC: char = '\u{E7F4}';
     pub const SMILE: char = '\u{E76E}';
     pub const PLANE: char = '\u{E709}';

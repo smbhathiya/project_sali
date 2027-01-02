@@ -15,7 +15,7 @@ const CREATE_NEW_CONSOLE: u32 = 0x10;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const SETUP_PAGE: &str = "https://code.claude.com/docs/en/setup";
 
-const INSTRUCTIONS: &str = "You are Sali, a friendly animated 3D girl who stands on the user's Windows desktop. \
+const INSTRUCTIONS: &str = "a friendly animated 3D girl who stands on the user's Windows desktop, in the app Sali. \
 Help with the health of this PC: explain what is using resources, clean caches and close apps. You can also save notes and \
 reminders, change the sound and brightness, open apps, lock or turn off the PC, and look at the \
 screen. Words may come from speech recognition, in Sinhala or English: if one looks wrong, \
@@ -172,7 +172,7 @@ impl Drop for Ready {
 
 /// Starts Claude without a question yet. `helper` is the sali.exe that the CLI starts to reach
 /// Sali's tools.
-pub fn prepare(session: Option<&str>, bridge: &Bridge, helper: &Path) -> anyhow::Result<Ready> {
+pub fn prepare(name: &str, session: Option<&str>, bridge: &Bridge, helper: &Path) -> anyhow::Result<Ready> {
     let claude = find().ok_or_else(|| anyhow::anyhow!("The Claude CLI is not installed."))?;
     let folder =
         PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("ProjectSali");
@@ -185,7 +185,7 @@ pub fn prepare(session: Option<&str>, bridge: &Bridge, helper: &Path) -> anyhow:
     }}});
     let names = tools::NAMES.iter().chain([&tools::LOOK]);
     let allowed: Vec<_> = names.map(|n| format!("mcp__sali__{n}")).collect();
-    let now = format!("{INSTRUCTIONS} The local time is {}.", crate::clock::local_time());
+    let now = format!("You are {name}, {INSTRUCTIONS} The local time is {}.", crate::clock::local_time());
     let mut command = Command::new(claude);
     command
         .args(["-p", "--output-format", "stream-json", "--verbose"])
@@ -348,11 +348,11 @@ mod tests {
         let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/sali.exe");
         for early in [0, 4, 0, 4] {
             let began = Instant::now();
-            let ready = prepare(None, &bridge, &helper).unwrap();
+            let ready = prepare("Lily", None, &bridge, &helper).unwrap();
             std::thread::sleep(Duration::from_secs(early));
             let began = if early > 0 { Instant::now() } else { began };
             let (tx, rx) = channel();
-            let _running = send("Say hello in three words.", ready, move |e| drop(tx.send(e))).unwrap();
+            let _running = send("What is your name? One word.", ready, move |e| drop(tx.send(e))).unwrap();
             loop {
                 match rx.recv_timeout(Duration::from_secs(60)).unwrap() {
                     Event::Text(text) => break println!("{early} s early: {:?} {text}", began.elapsed()),
@@ -403,7 +403,7 @@ mod tests {
         let helper = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/debug/sali.exe");
         let ask = |prompt: &str, session: Option<&str>| {
             let (tx, rx) = channel();
-            let _running = send(prompt, prepare(session, &bridge, &helper).unwrap(), move |e| {
+            let _running = send(prompt, prepare("Sali", session, &bridge, &helper).unwrap(), move |e| {
                 tx.send(e).unwrap()
             })
             .unwrap();
@@ -480,7 +480,7 @@ mod tests {
         let ask = |prompt: &str| {
             let (tx, rx) = channel();
             let wake = move |e| tx.send(e).unwrap();
-            let _running = send(prompt, prepare(None, &bridge, &helper).unwrap(), wake).unwrap();
+            let _running = send(prompt, prepare("Sali", None, &bridge, &helper).unwrap(), wake).unwrap();
             while !matches!(rx.recv_timeout(Duration::from_secs(60)).unwrap(), Event::Done(_)) {}
             let all: Vec<String> = done.try_iter().collect();
             println!("{prompt} -> {all:?}");

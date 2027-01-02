@@ -14,11 +14,7 @@ Sali is a small desktop companion for Windows.
 
 ## New in this version
 
-- **A natural voice.** Sali no longer sounds like a robot. Choose one of five voices in Settings, under Voice. It works without the internet.
-- **Much faster.** Your words appear while you speak, and she starts answering sooner.
-- **"Hey Sali" works everywhere you see her:** with the pill, with the girl, and while the panel is open. You can go on speaking without waiting.
-- **You see that she woke up:** light runs out from the pill, and bars move with your voice. The microphone has no colored background any more.
-- **The girl keeps her size** when she sits, falls or is carried. Make her smaller or bigger in Settings, under Companion.
-- **Start with Windows.** Sali does this from now on. Turn it off in Settings, under Companion.
-
-After the update, press the microphone once: Sali then offers the new voice (157 MB).
+- **Meet Lily,** a second girl, named after the white flower in her hair. She looks around, blinks, talks and dances like Sali.
+- **Choose by picture.** Settings, under Companion, shows a picture of the pill, Sali and Lily.
+- **Sali keeps her size** when she sits, falls or is carried.
+- **Make the girls smaller or bigger** in Settings, under Companion.

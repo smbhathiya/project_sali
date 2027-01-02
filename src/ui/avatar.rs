@@ -3,7 +3,7 @@
 //! poses, collar-dangling/scared drag reactions, and clear free-fall crash-landings.
 
 use super::acting::{Action, Mood, Rig, landing_time, pose};
-use super::person::{Art, Person};
+use super::person::{Art, Character, Person};
 use super::theme::{self, bold};
 use crate::windows;
 use eframe::egui::{
@@ -51,6 +51,7 @@ const MAX_FALL_SPEED: f32 = 960.0;
 const BLINK_GAPS: [f64; 6] = [3.4, 4.9, 2.7, 5.6, 3.8, 4.3];
 
 pub struct Avatar {
+    pub character: Character,
     /// How big you want her, 1 is normal.
     pub zoom: f32,
     person: Option<Person>,
@@ -105,6 +106,7 @@ pub struct Avatar {
 impl Default for Avatar {
     fn default() -> Self {
         Self {
+            character: Character::default(),
             zoom: 1.0,
             person: None,
             rig: Rig::default(),
@@ -180,6 +182,10 @@ impl Avatar {
         SHOWCASE[(self.showcase_turn - 1) % SHOWCASE.len()]
     }
 
+    fn art(&self) -> Art {
+        self.character.art(self.rig.art)
+    }
+
     fn scale(&self) -> f32 {
         SCALE * self.zoom
     }
@@ -195,7 +201,7 @@ impl Avatar {
 
     pub fn body(&self) -> Vec2 {
         self.scale()
-            * match self.rig.art {
+            * match self.art() {
                 Art::Sit | Art::SitCozy | Art::SitWave => vec2(186.0, 292.0),
                 Art::Landed => vec2(216.0, 312.0),
                 Art::DragDangle => vec2(148.0, 408.0),
@@ -208,7 +214,9 @@ impl Avatar {
 
     pub fn mouth_above_feet(&self) -> f32 {
         self.scale()
-            * if self.rig.art.is_sitting() {
+            * if self.art() == Art::Lily {
+                338.0
+            } else if self.rig.art.is_sitting() {
                 181.0
             } else if self.rig.art == Art::Landed {
                 202.0
@@ -632,6 +640,7 @@ impl Avatar {
                 self.next_posture_shift = now + if self.seated { 36.0 } else { 22.0 };
             }
         }
+        self.seated &= self.character.can_sit();
         mood.resting = self.seated;
         mood.alt_pose = self.alt_pose;
 
@@ -727,6 +736,7 @@ impl Avatar {
             }
         }
 
+        shown.art = self.character.art(shown.art);
         if let Some(person) = &self.person {
             ui.painter().add(person.paint(rect, scale, shown));
         }
@@ -1041,6 +1051,32 @@ mod tests {
             assert!(!avatar.in_air(), "nobody is holding her");
         }
         windows::PRETEND.set(None);
+    }
+
+    #[test]
+    fn lily_stays_on_her_feet() {
+        let ctx = Context::default();
+        crate::ui::theme::install(&ctx);
+        let mut avatar = Avatar::default();
+        avatar.character = Character::Lily;
+        avatar.seated = true;
+        avatar.play(Action::Sit, 0.5);
+        for i in 0..40 {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, SIZE)),
+                time: Some(1.0 + i as f64 * 0.5),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                avatar.show(ui, Mood::default());
+            });
+            output.textures_delta.clear();
+            assert!(!avatar.seated && avatar.art() == Art::Lily);
+        }
+        for pose in Art::ALL {
+            avatar.rig.art = pose;
+            assert!(avatar.body().y > 300.0, "{pose:?}");
+        }
     }
 
     #[test]

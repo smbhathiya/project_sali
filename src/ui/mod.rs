@@ -3,6 +3,7 @@
 
 mod acting;
 mod avatar;
+mod characters;
 mod chat;
 mod clean;
 mod toolbox;
@@ -22,6 +23,7 @@ pub mod talk;
 mod theme;
 
 pub use acting::Action;
+use person::Character;
 
 use crate::monitor::{Load, Monitor};
 use crate::tools::{Approvals, Job, Tools};
@@ -56,13 +58,17 @@ pub enum AvatarMode {
     #[default]
     Liquid,
     /// Full 3D character avatar standing/sitting on the desktop floor.
-    Girl,
+    Girl(Character),
 }
 
-const AVATARS: [(AvatarMode, &str); 2] = [
-    (AvatarMode::Liquid, "Liquid pill"),
-    (AvatarMode::Girl, "Girl"),
-];
+impl AvatarMode {
+    fn character(self) -> Option<Character> {
+        match self {
+            Self::Liquid => None,
+            Self::Girl(who) => Some(who),
+        }
+    }
+}
 
 fn saved_file(name: &str) -> anyhow::Result<PathBuf> {
     let folder = std::env::var_os("LOCALAPPDATA")
@@ -76,7 +82,8 @@ fn avatar_file() -> Option<PathBuf> {
 
 fn read_avatar_mode(file: &Path) -> AvatarMode {
     match std::fs::read_to_string(file).unwrap_or_default().trim() {
-        "girl" => AvatarMode::Girl,
+        "girl" => AvatarMode::Girl(Character::Sali),
+        "lily" => AvatarMode::Girl(Character::Lily),
         _ => AvatarMode::Liquid,
     }
 }
@@ -87,7 +94,8 @@ fn write_avatar_mode(file: &Path, mode: AvatarMode) -> std::io::Result<()> {
     }
     let tag = match mode {
         AvatarMode::Liquid => "liquid",
-        AvatarMode::Girl => "girl",
+        AvatarMode::Girl(Character::Sali) => "girl",
+        AvatarMode::Girl(Character::Lily) => "lily",
     };
     std::fs::write(file, tag)
 }
@@ -169,6 +177,7 @@ pub struct App {
     tools: Tools,
     mode: AvatarMode,
     avatar: avatar::Avatar,
+    characters: characters::Cards,
     /// The size that her window was last asked to have.
     girl_window: Vec2,
     liquid: liquid::Liquid,
@@ -227,7 +236,7 @@ pub fn options() -> eframe::NativeOptions {
     };
     let size = match initial_avatar_mode() {
         AvatarMode::Liquid => liquid::SIZE,
-        AvatarMode::Girl => avatar::SIZE * initial_girl_size(),
+        AvatarMode::Girl(_) => avatar::SIZE * initial_girl_size(),
     };
     eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
@@ -338,6 +347,7 @@ impl App {
             tools,
             mode: initial_avatar_mode(),
             avatar,
+            characters: Default::default(),
             liquid: liquid::Liquid::new(liquid_shader),
             glass,
             device: Default::default(),
@@ -375,6 +385,7 @@ impl App {
             quitting: false,
             starts: None,
         };
+        app.introduce();
         app.join_startup();
         Ok(app)
     }
@@ -560,7 +571,7 @@ impl App {
         let win = win.filter(|_| self.shown && !self.panel)?;
         Some(match self.mode {
             AvatarMode::Liquid => Rect::from_center_size(win.center(), self.liquid.pill_size()),
-            AvatarMode::Girl => {
+            AvatarMode::Girl(_) => {
                 let body = self.avatar.body();
                 let foot = win.center_bottom();
                 Rect::from_min_max(foot - vec2(body.x * 0.5, body.y), foot + vec2(body.x * 0.5, 0.0))
@@ -636,7 +647,7 @@ impl App {
                     let pill = self.liquid.pill_size();
                     ui.max_rect().center() + vec2(4.0 - pill.x * 0.5, 2.0 - pill.y * 0.5)
                 }
-                AvatarMode::Girl => {
+                AvatarMode::Girl(_) => {
                     ui.max_rect().center_bottom() - vec2(-52.0 * self.avatar.zoom, self.avatar.body().y - 8.0)
                 }
             };
@@ -657,7 +668,7 @@ impl App {
     /// The girl has no microphone to draw on, so a small one beside her says that she waits for
     /// her name.
     fn show_waiting(&self, ui: &Ui) {
-        if self.mode != AvatarMode::Girl || !self.shown || !self.chat.waits_for_name() {
+        if self.mode.character().is_none() || !self.shown || !self.chat.waits_for_name() {
             return;
         }
         let at = ui.max_rect().center_bottom() - vec2(58.0 * self.avatar.zoom, self.avatar.body().y - 26.0);
@@ -703,19 +714,35 @@ impl App {
         });
     }
 
+    /// Tells everyone who is on the screen now. The pill is Sali too.
+    fn introduce(&mut self) {
+        let who = self.mode.character().unwrap_or_default();
+        self.avatar.character = who;
+        self.talk.name = who.name();
+        self.chat.set_name(who.name());
+    }
+
     fn set_avatar_mode(&mut self, ctx: &Context, mode: AvatarMode) {
         if self.mode == mode && self.placed {
             return;
         }
+        let changes_places = self.mode.character().is_some() && mode.character().is_some();
         self.mode = mode;
         self.shown = true;
         if let Some(file) = avatar_file() {
             let _ = write_avatar_mode(&file, mode);
         }
+        self.introduce();
+        if changes_places && self.placed {
+            // The other girl stands where the first one stood, and says hello.
+            self.avatar.play(Action::Greet, ctx.input(|i| i.time));
+            ctx.request_repaint_of(ViewportId::ROOT);
+            return;
+        }
         self.liquid.reset_dock();
         let size = match mode {
             AvatarMode::Liquid => liquid::SIZE,
-            AvatarMode::Girl => {
+            AvatarMode::Girl(_) => {
                 self.girl_window = self.avatar.size();
                 self.girl_window
             }
@@ -762,7 +789,7 @@ impl App {
                     }
                 }
             }
-            AvatarMode::Girl => {
+            AvatarMode::Girl(_) => {
                 let (size, edge) = (self.avatar.size(), self.avatar.edge());
                 if !self.placed {
                     let home = pos2(
@@ -819,7 +846,7 @@ impl App {
         let scr = screen(ctx, anchor.center());
         let (home, tail_shape) = match self.mode {
             AvatarMode::Liquid => below_or_above(anchor, PANEL, scr),
-            AvatarMode::Girl => {
+            AvatarMode::Girl(_) => {
                 let pos = beside(anchor, scr);
                 let on_right = anchor.center().x > pos.x;
                 let mouth = anchor.bottom() - self.avatar.mouth_above_feet() - pos.y;
@@ -964,12 +991,12 @@ impl App {
                 self.starts = None;
             }
             ui.label(theme::quiet(
-                "The pill floats at the top of the screen. The girl stands at the bottom.",
+                "The pill floats at the top of the screen. The girls stand at the bottom.",
             ));
-            if let Some(mode) = theme::icon_choices(ui, self.mode, &AVATARS, &[icons::DROP, icons::PERSON]) {
+            if let Some(mode) = self.characters.show(ui, self.mode) {
                 self.set_avatar_mode(&ui.ctx().clone(), mode);
             }
-            if self.mode == AvatarMode::Girl {
+            if self.mode.character().is_some() {
                 self.girl_size(ui);
             }
         });
@@ -1189,7 +1216,7 @@ impl eframe::App for App {
         if !self.shown {
             style_dirty |= match self.mode {
                 AvatarMode::Liquid => self.liquid.hide(&ctx),
-                AvatarMode::Girl => self.avatar.hide(&ctx),
+                AvatarMode::Girl(_) => self.avatar.hide(&ctx),
             };
             if self.panel {
                 ctx.request_repaint_after(Duration::from_millis(250));
@@ -1197,7 +1224,7 @@ impl eframe::App for App {
         } else {
             let (clicked, pt_changed) = match self.mode {
                 AvatarMode::Liquid => self.liquid.show(ui, mood, self.panel),
-                AvatarMode::Girl => {
+                AvatarMode::Girl(_) => {
                     let (clicked, changed) = self.avatar.show(ui, mood);
                     (clicked.then_some(liquid::Hit::Body), changed)
                 }
@@ -1227,7 +1254,7 @@ impl eframe::App for App {
         if let (true, Some(win)) = (self.panel, win_rect) {
             let anchor = match self.mode {
                 AvatarMode::Liquid => Rect::from_center_size(win.center(), self.liquid.pill_size()),
-                AvatarMode::Girl => {
+                AvatarMode::Girl(_) => {
                     Rect::from_center_size(win.center(), vec2(self.avatar.body().x, win.height()))
                 }
             };
@@ -1359,7 +1386,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("Sali").join("avatar.txt");
         assert_eq!(read_avatar_mode(&file), AvatarMode::Liquid);
-        for mode in [AvatarMode::Girl, AvatarMode::Liquid] {
+        for mode in [Character::Sali, Character::Lily].map(AvatarMode::Girl).into_iter().chain([AvatarMode::Liquid]) {
             write_avatar_mode(&file, mode).unwrap();
             assert_eq!(read_avatar_mode(&file), mode);
         }

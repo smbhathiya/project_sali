@@ -10,6 +10,36 @@ use std::sync::{Arc, Mutex};
 /// Height of the visible area in art pixels, with room above her head for jumps & waving hands.
 const VIEW_HEIGHT: f32 = 1700.0;
 
+/// Who stands on the screen.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Character {
+    #[default]
+    Sali,
+    /// Named after the white flower in her hair.
+    Lily,
+}
+
+impl Character {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Sali => "Sali",
+            Self::Lily => "Lily",
+        }
+    }
+
+    /// Her picture for a pose. Lily has one picture, so she stays on her feet and only moves.
+    pub fn art(self, pose: Art) -> Art {
+        match self {
+            Self::Sali => pose,
+            Self::Lily => Art::Lily,
+        }
+    }
+
+    pub fn can_sit(self) -> bool {
+        self.art(Art::Sit).is_sitting()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Art {
     #[default]
@@ -24,6 +54,8 @@ pub enum Art {
     Scared,
     Fall,
     Landed,
+    /// Lily, standing.
+    Lily,
 }
 
 /// Where anatomical & facial landmarks sit in the 1024 x 1536 reference coordinate space.
@@ -42,7 +74,7 @@ struct Layout {
 }
 
 impl Art {
-    pub const COUNT: usize = 11;
+    pub const COUNT: usize = 12;
     #[cfg(test)]
     pub const ALL: [Self; Self::COUNT] = [
         Self::Stand,
@@ -56,6 +88,7 @@ impl Art {
         Self::Scared,
         Self::Fall,
         Self::Landed,
+        Self::Lily,
     ];
 
     pub fn is_sitting(self) -> bool {
@@ -66,7 +99,7 @@ impl Art {
         matches!(self, Self::Sit | Self::SitCozy | Self::SitWave | Self::Landed)
     }
 
-    fn png(self) -> &'static [u8] {
+    pub fn png(self) -> &'static [u8] {
         match self {
             Self::Stand => include_bytes!("../../assets/stand.png"),
             Self::StandRelax => include_bytes!("../../assets/stand_relax.png"),
@@ -79,6 +112,7 @@ impl Art {
             Self::Scared => include_bytes!("../../assets/scared.png"),
             Self::Fall => include_bytes!("../../assets/fall.png"),
             Self::Landed => include_bytes!("../../assets/landed.png"),
+            Self::Lily => include_bytes!("../../assets/lily.png"),
         }
     }
 
@@ -127,6 +161,22 @@ impl Art {
                     -0.255,
                     [493.0, 286.0, 40.0, 25.5, 606.0, 256.0, 33.0, 24.5],
                     [574.0, 350.0, 45.0, 12.5],
+                )),
+            },
+            Self::Lily => Layout {
+                ground: [500.0, 1517.0],
+                scale: 1.0,
+                hips_y: 660.0,
+                neck: [540.0, 312.0],
+                // Her hair hangs down, so there is no bun to bounce.
+                bun: [-2000.0, -2000.0, 1.0],
+                skin_color: [0.965, 0.690, 0.575],
+                eye_bias: [-0.34, 0.0],
+                wave_pivot: [0.0; 4],
+                face: Some((
+                    -0.335,
+                    [484.5, 169.0, 26.5, 17.5, 566.0, 141.0, 22.0, 16.5],
+                    [551.0, 208.0, 37.0, 10.5],
                 )),
             },
             Self::Sit => Layout {

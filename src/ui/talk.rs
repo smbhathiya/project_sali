@@ -22,6 +22,8 @@ pub enum Pressed {
 pub struct Card {
     height: f32,
     left: f32,
+    /// Who answers.
+    pub name: &'static str,
 }
 
 impl Default for Card {
@@ -29,6 +31,7 @@ impl Default for Card {
         Self {
             height: 130.0,
             left: STAY,
+            name: "Sali",
         }
     }
 }
@@ -46,8 +49,9 @@ impl Card {
         level: f32,
     ) -> (Option<Pressed>, bool) {
         let (at, tail) = below_or_above(pill, vec2(WIDTH, self.height), screen);
+        let name = self.name;
         let shown = hang(ctx, glass, "talk", at, Some(tail), &mut self.height, |ui| {
-            content(ui, talk, microphone, level)
+            content(ui, name, talk, microphone, level)
         });
         let over = matches!(talk, Talk::Answer(_, true) | Talk::Trouble(_));
         if over {
@@ -64,13 +68,13 @@ impl Card {
     }
 }
 
-fn content(ui: &mut Ui, talk: &Talk, microphone: bool, level: f32) -> Option<Pressed> {
+fn content(ui: &mut Ui, name: &str, talk: &Talk, microphone: bool, level: f32) -> Option<Pressed> {
     let c = theme::colors(ui);
     let mut pressed = None;
     let (picture, color, title) = match talk {
         Talk::Listening(_) => (icon::MIC, c.accent, "I'm listening"),
         Talk::Thinking(_) => (icon::CHAT, c.accent, "Let me think"),
-        Talk::Answer(..) | Talk::Again(_) => (icon::CHAT, c.accent, "Sali"),
+        Talk::Answer(..) | Talk::Again(_) => (icon::CHAT, c.accent, name),
         Talk::Trouble(_) => (icon::WARNING, c.warn, "That didn't work"),
     };
     ui.horizontal(|ui| {

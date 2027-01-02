@@ -33,6 +33,8 @@ enum From {
 }
 
 pub struct Chat {
+    /// Who answers.
+    name: &'static str,
     bridge: Bridge,
     helper: PathBuf,
     approvals: Approvals,
@@ -108,6 +110,7 @@ impl Chat {
     pub fn new(ctx: &Context, bridge: Bridge, helper: PathBuf, approvals: Approvals) -> Self {
         let (wake, plugged) = (ctx.clone(), ctx.clone());
         let chat = Self {
+            name: "Sali",
             bridge,
             helper,
             approvals,
@@ -190,7 +193,7 @@ impl Chat {
         let session = self.session.as_deref();
         let connected = *self.connection.lock().unwrap() == Connection::Connected;
         if connected && !self.ready.as_ref().is_some_and(|r| r.fits(session)) {
-            self.ready = claude::prepare(session, &self.bridge, &self.helper).ok();
+            self.ready = claude::prepare(self.name, session, &self.bridge, &self.helper).ok();
         }
     }
 
@@ -198,10 +201,18 @@ impl Chat {
         self.speaker.voice = voice;
     }
 
+    pub fn set_name(&mut self, name: &'static str) {
+        if self.name != name {
+            self.name = name;
+            // The Claude that waits already knows the other name.
+            self.ready = None;
+        }
+    }
+
     /// Lets you hear the chosen voice.
     pub fn try_voice(&self) {
         self.speaker.hush();
-        self.speaker.say("Hi, I'm Sali. This is how I sound.");
+        self.speaker.say(&format!("Hi, I'm {}. This is how I sound.", self.name));
     }
 
     /// How loud you are, from 0 to 1.
@@ -544,7 +555,7 @@ impl Chat {
         self.approvals.open();
         let session = self.session.as_deref();
         let ready = self.ready.take().filter(|r| r.fits(session));
-        let ready = ready.map_or_else(|| claude::prepare(session, &self.bridge, &self.helper), Ok);
+        let ready = ready.map_or_else(|| claude::prepare(self.name, session, &self.bridge, &self.helper), Ok);
         let started = ready.and_then(|ready| {
             claude::send(&text, ready, move |event| {
                 let _ = tx.send(event);
