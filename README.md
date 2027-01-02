@@ -60,7 +60,7 @@ and Same as Windows there too. Each one comes to her own name: "Hey Nova", "Hey 
 
 Pick a girl up and drop her, and she falls. Lower her gently to the floor and let go, and she bows
 instead. Sali giggles at some touches of the mouse, and drinks coffee now and then.
-After four minutes without you she falls asleep on the ground, until you point at her or talk to her.
+After four minutes without you she lies down on the ground and sleeps under a blanket, until you point at her or talk to her.
 
 While a girl is on the screen, **Her size** in Settings makes her smaller or bigger, from 60% to
 160%. Her feet stay where they are.

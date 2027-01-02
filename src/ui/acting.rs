@@ -93,7 +93,7 @@ impl Action {
             Self::Stretch => 2.6,
             Self::Sit => 9.0,
             Self::LookAround => 3.6,
-            Self::Nap => 10.0,
+            Self::Nap => 12.0,
             Self::Sneeze => 3.0,
             Self::Bow => 3.2,
             Self::Workout => 7.0,
@@ -138,7 +138,8 @@ pub struct Mood {
     /// It is late at night. She dozes while nobody needs her.
     pub sleepy: bool,
     /// Nobody has needed her for long: fast asleep on the ground.
-    pub asleep: bool,
+    /// How long already, in seconds. 0 is awake.
+    pub asleep: f32,
     pub thinking: bool,
     pub asking: bool,
     pub talking: bool,
@@ -266,7 +267,7 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
     } else {
         Art::Stand
     };
-    let sit_art = if mood.alt_pose || mood.asleep {
+    let sit_art = if mood.alt_pose || mood.asleep > 0.0 {
         Art::SitCozy
     } else {
         Art::Sit
@@ -479,18 +480,12 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         }
     }
 
-    if mood.asleep && mood.resting && action.is_none() {
-        let breath = (time * 1.25).sin();
-        r.look = [0.0, 0.3];
-        r.head_look = [0.18, 0.62 + 0.09 * breath];
-        r.tilt = 0.17 + 0.02 * breath;
-        r.lean = 0.006 * breath;
-        r.hip = 0.0;
-        r.stretch = 0.992 + 0.006 * breath;
-        r.breath = breath * 1.4;
-        r.blink = 1.0;
-        r.brow = 0.0;
-        r.blush = 0.25;
+    if mood.asleep > 0.0 && mood.resting && action.is_none() {
+        if mood.asleep > LIES_DOWN {
+            lie_asleep(&mut r, time);
+        } else {
+            nod_off(&mut r, time, 1.0);
+        }
     }
 
     let Some((action, t)) = action else { return r };
@@ -911,17 +906,17 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         // Nods off where she sits, and wakes with a little start.
         Action::Nap => {
             r.art = sit_art;
-            let wakes = bump(t, 9.0, 9.9);
-            let asleep = smooth((t - 0.6) / 1.4) * (1.0 - smooth((t - 8.9) / 0.3));
-            let breath = (t * 1.5).sin();
-            r.blink = (0.96 * asleep).max(r.blink);
-            r.look = [0.0, 0.3 * asleep];
-            r.head_look = [0.16 * asleep, (0.55 + 0.10 * breath) * asleep - 0.25 * wakes];
-            r.tilt = (0.15 + 0.02 * breath) * asleep;
-            r.breath = breath * 1.3;
-            r.smile = 0.20;
-            r.brow = 0.75 * wakes;
-            r.stretch = 1.0 + 0.02 * wakes;
+            if (2.0..10.4).contains(&t) {
+                lie_asleep(&mut r, time);
+                // Opens her eyes before she gets up.
+                r.blink = 1.0 - smooth((t - 9.4) / 0.5);
+            } else if t < 2.0 {
+                nod_off(&mut r, time, smooth(t / 1.4));
+            } else {
+                let up = bump(t, 10.4, 12.0);
+                r.stretch = 1.0 + 0.03 * up;
+                r.brow = 0.5 * up;
+            }
         }
         // Ah... ah... choo!
         Action::Sneeze => {
@@ -954,7 +949,7 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
             r.brow = 0.45 * after;
             r.blush = 0.35 + 0.35 * after;
         }
-        // Looks into the distance with her coffee, and lifts it to her lips twice.
+        // Keeps both hands around her coffee, and lifts it to her lips twice.
         Action::Coffee => {
             r.art = Art::Coffee;
             let sip: f32 = coffee::SIPS
@@ -964,9 +959,9 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
             let enjoys: f32 = coffee::SIPS.iter().map(|(_, to)| bump(t, *to, to + 2.4)).sum();
             let calm = 1.0 - sip;
             r.sip = sip;
-            r.look = [0.25 * (t * 0.7).sin() * calm - 0.20 * sip, 0.05 * calm + 0.30 * sip];
-            r.head_look = [0.16 * (t * 0.7).sin() * calm - 0.10 * sip, 0.10 * sip - 0.08 * enjoys];
-            r.tilt = 0.03 * (t * 0.9).sin() * calm - 0.03 * sip + 0.05 * enjoys;
+            r.look = [0.25 * (t * 0.7).sin() * calm, 0.05 * calm + 0.30 * sip];
+            r.head_look = [0.16 * (t * 0.7).sin() * calm, 0.10 * sip - 0.08 * enjoys];
+            r.tilt = 0.03 * (t * 0.9).sin() * calm + 0.05 * enjoys;
             r.lean = 0.0;
             r.hip = 0.0;
             r.breath = (t * 1.5).sin() * (1.0 + 0.5 * enjoys) * (0.4 + 0.6 * calm);
@@ -1010,6 +1005,36 @@ pub fn pose(time: f32, look: [f32; 2], mood: Mood, action: Option<(Action, f32)>
         }
     }
     r
+}
+
+/// She nods off where she sits for so long, in seconds, and then lies down.
+const LIES_DOWN: f32 = 5.0;
+
+fn nod_off(r: &mut Rig, time: f32, deep: f32) {
+    let breath = (time * 1.25).sin();
+    r.look = [0.0, 0.3 * deep];
+    r.head_look = [0.18 * deep, (0.62 + 0.09 * breath) * deep];
+    r.tilt = (0.17 + 0.02 * breath) * deep;
+    r.lean = 0.0;
+    r.hip = 0.0;
+    r.breath = breath * 1.4;
+    r.blink = r.blink.max(deep);
+    r.brow = 0.0;
+    r.blush = 0.25;
+}
+
+/// Under her blanket, which rises and falls as she breathes.
+fn lie_asleep(r: &mut Rig, time: f32) {
+    let breath = (time * 1.25).sin();
+    *r = Rig {
+        art: Art::Sleep,
+        stretch: 1.0 + 0.012 * breath,
+        breath: breath * 0.8,
+        blink: 1.0,
+        blush: 0.25,
+        ground_shadow: r.ground_shadow,
+        ..Default::default()
+    };
 }
 
 pub mod coffee {
@@ -1136,12 +1161,13 @@ mod tests {
     #[test]
     fn sleeps_on_the_ground_with_her_eyes_shut() {
         for character in [Character::Sali, Character::Molly] {
-            let mood = Mood { character, resting: true, asleep: true, ..Default::default() };
+            let mood = |i: i32| Mood { character, resting: true, asleep: if i < 30 { 1.0 } else { 60.0 }, ..Default::default() };
             for i in 0..600 {
-                let r = pose(i as f32 * 0.1, [0.8, -0.5], mood, None);
+                let r = pose(i as f32 * 0.1, [0.8, -0.5], mood(i), None);
+                assert_eq!(r.art == Art::Sleep, i >= 30, "nods off before she lies down");
                 assert!(r.art.is_low() && r.blink == 1.0, "{character:?}");
             }
-            let talks = pose(1.0, [0.0; 2], mood, Some((Action::Wave, 1.0)));
+            let talks = pose(1.0, [0.0; 2], mood(99), Some((Action::Wave, 1.0)));
             assert!(talks.blink < 0.5, "a move wakes her");
         }
     }

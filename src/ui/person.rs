@@ -34,6 +34,7 @@ impl Character {
             Self::Molly => match pose {
                 Art::Wave | Art::SitWave => Art::MollyWave,
                 Art::Sit | Art::SitCozy | Art::Coffee => Art::MollySit,
+                Art::Sleep => Art::MollySleep,
                 Art::Landed => Art::MollyLanded,
                 Art::ReadBook => Art::MollySketch,
                 Art::ListenMusic => Art::MollyMusic,
@@ -48,7 +49,8 @@ impl Character {
                 | Art::MollyFall
                 | Art::MollySketch
                 | Art::MollyMusic
-                | Art::MollyLaptop => pose,
+                | Art::MollyLaptop
+                | Art::MollySleep => pose,
                 _ => Art::Molly,
             },
         }
@@ -87,8 +89,11 @@ pub enum Art {
     MollyMusic,
     MollyLaptop,
     MollyLanded,
-    /// Sali without her right forearm. That one holds her coffee, and moves on its own.
+    /// Sali without her forearms. Those hold her coffee, and move on their own.
     Coffee,
+    /// Asleep on the ground, with a pillow and a blanket.
+    Sleep,
+    MollySleep,
 }
 
 /// Hair that hangs down has no bun to bounce.
@@ -110,7 +115,7 @@ struct Layout {
 }
 
 impl Art {
-    pub const COUNT: usize = 24;
+    pub const COUNT: usize = 26;
     #[cfg(test)]
     pub const ALL: [Self; Self::COUNT] = [
         Self::Stand,
@@ -137,6 +142,8 @@ impl Art {
         Self::MollyLaptop,
         Self::MollyLanded,
         Self::Coffee,
+        Self::Sleep,
+        Self::MollySleep,
     ];
 
     pub fn is_sitting(self) -> bool {
@@ -148,6 +155,8 @@ impl Art {
                 | Self::ReadBook
                 | Self::WorkLaptop
                 | Self::Coffee
+                | Self::Sleep
+                | Self::MollySleep
                 | Self::MollySit
                 | Self::MollySketch
                 | Self::MollyLaptop
@@ -156,6 +165,14 @@ impl Art {
 
     pub fn is_low(self) -> bool {
         self.is_sitting() || matches!(self, Self::Landed | Self::MollyLanded)
+    }
+
+    /// 0 on her feet, 1 on the floor, 2 lying down. She needs a moment between them.
+    pub fn depth(self) -> u8 {
+        match self {
+            Self::Sleep | Self::MollySleep => 2,
+            _ => self.is_low() as u8,
+        }
     }
 
     pub fn png(self) -> &'static [u8] {
@@ -183,6 +200,8 @@ impl Art {
             Self::MollyMusic => include_bytes!("../../assets/molly_music.png"),
             Self::MollyLaptop => include_bytes!("../../assets/molly_laptop.png"),
             Self::Coffee => include_bytes!("../../assets/coffee.png"),
+            Self::Sleep => include_bytes!("../../assets/sleep.png"),
+            Self::MollySleep => include_bytes!("../../assets/molly_sleep.png"),
             Self::MollyLanded => include_bytes!("../../assets/molly_landed.png"),
         }
     }
@@ -420,6 +439,33 @@ impl Art {
                     [500.5, 584.0, 67.0, 15.0],
                 )),
             },
+            // Her head lies to the left, so the face is turned by about 70 degrees.
+            Self::Sleep => Layout {
+                ground: [512.0, 1488.0],
+                scale: 1.092,
+                hips_y: 1480.0,
+                neck: [800.0, 1150.0],
+                bun: NO_BUN,
+                skin_color: [0.954, 0.730, 0.616],
+                eye_bias: [0.0, 0.0],
+                wave_pivot: [0.0; 4],
+                face: Some((
+                    -1.205,
+                    [352.0, 1300.2, 31.2, 22.0, 391.2, 1197.2, 31.2, 22.0],
+                    [439.5, 1284.4, 51.0, 11.4],
+                )),
+            },
+            Self::MollySleep => Layout {
+                scale: 1.088,
+                skin_color: [0.965, 0.690, 0.575],
+                eye_bias: [-0.20, -0.04],
+                face: Some((
+                    -1.406,
+                    [297.3, 1305.6, 26.5, 18.4, 311.6, 1213.8, 22.0, 18.4],
+                    [370.6, 1274.7, 38.2, 10.3],
+                )),
+                ..Self::Sleep.layout()
+            },
             Self::Coffee => Layout {
                 wave_pivot: [0.0; 4],
                 ..Self::SitWave.layout()
@@ -531,9 +577,10 @@ impl Art {
 
 const CUP_ARM: &[u8] = include_bytes!("../../assets/coffee_arm.png");
 
-/// Where her elbow is, and how far forearm and wrist are turned: 0 in front of her, 1 at her lips.
-fn cup_pose(sip: f32) -> [f32; 4] {
-    let (rest, lips) = ([154.0, 618.0, 0.873, -0.628], [179.0, 572.0, 0.506, 0.140]);
+/// Where her elbow is, how far forearm and wrist are turned, and the height of the cup:
+/// 0 in front of her, 1 at her lips. The other arm is the mirror image.
+fn cup_pose(sip: f32) -> [f32; 5] {
+    let (rest, lips) = ([164.8, 617.8, 0.8029, -0.2793, 474.0], [174.4, 569.8, 0.6981, -0.1745, 417.0]);
     std::array::from_fn(|i| rest[i] + (lips[i] - rest[i]) * sip)
 }
 
@@ -575,7 +622,7 @@ struct Uniforms {
     wave_pivot: Option<glow::UniformLocation>,
     arm_wave: Option<glow::UniformLocation>,
     cup_arm: Option<glow::UniformLocation>,
-    has_cup: Option<glow::UniformLocation>,
+    cup_y: Option<glow::UniformLocation>,
     cup_pose: Option<glow::UniformLocation>,
 }
 
@@ -583,7 +630,7 @@ struct Uniforms {
 pub struct Person {
     program: glow::Program,
     vertices: glow::VertexArray,
-    /// The last one is her forearm with the coffee.
+    /// The last one is a forearm and the coffee.
     art: Arc<Mutex<[Option<glow::Texture>; Art::COUNT + 1]>>,
     u: Uniforms,
 }
@@ -692,7 +739,7 @@ impl Person {
                 wave_pivot: loc("wave_pivot"),
                 arm_wave: loc("arm_wave"),
                 cup_arm: loc("cup_arm"),
-                has_cup: loc("has_cup"),
+                cup_y: loc("cup_y"),
                 cup_pose: loc("cup_pose"),
             };
             Ok(Self {
@@ -726,6 +773,7 @@ impl Person {
         let tilt_rot = [(-rig.tilt).cos(), (-rig.tilt).sin()];
         let face_rot = [angle.cos(), angle.sin()];
         let has_face = if at_art.face.is_some() { 1.0 } else { 0.0 };
+        let cup_pose = cup_pose(rig.sip);
         let u = self.u;
         let program = self.program;
         let vertices = self.vertices;
@@ -776,11 +824,11 @@ impl Person {
                 gl.uniform_4_f32_slice(u.eyes.as_ref(), &eyes);
                 gl.uniform_4_f32_slice(u.mouth.as_ref(), &mouth);
                 gl.uniform_4_f32_slice(u.wave_pivot.as_ref(), &at_art.wave_pivot);
-                gl.uniform_4_f32_slice(u.cup_pose.as_ref(), &cup_pose(rig.sip));
+                gl.uniform_4_f32_slice(u.cup_pose.as_ref(), &cup_pose[..4]);
 
                 for (loc, value) in [
                     (u.has_face, has_face),
-                    (u.has_cup, if cup.is_some() { 1.0 } else { 0.0 }),
+                    (u.cup_y, if cup.is_some() { cup_pose[4] } else { 0.0 }),
                     (u.scale, at_art.scale),
                     (u.hips_y, at_art.hips_y),
                     (u.turn, turn),

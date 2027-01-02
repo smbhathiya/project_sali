@@ -45,8 +45,8 @@ uniform float ground_shadow;// 1.0 on the floor .. 0.0 when lifted high into the
 uniform vec4 wave_pivot;    // (pivot_x, pivot_y, radius, side_sign: +1 right / -1 left / 0 none)
 uniform float arm_wave;     // waving forearm rotation angle in radians
 
-uniform sampler2D cup_arm;  // the forearm with the coffee, upright
-uniform float has_cup;
+uniform sampler2D cup_arm;  // a forearm, upright, and the coffee beside it
+uniform float cup_y;        // height of the coffee in her picture, 0 without one
 uniform vec4 cup_pose;      // elbow (xy, in pixels of her picture), turn of the forearm and of the wrist
 
 vec2 apply_rot(vec2 cs, vec2 v) {
@@ -60,17 +60,54 @@ vec4 pick(vec2 q) {
     return textureLod(art, t, max(log2(pixel / scale * 0.625), 0.0));
 }
 
-// Her forearm turns about the elbow, and the hand with the cup about the wrist.
-vec4 cup(vec2 q) {
-    vec2 d = (q * 0.625 - cup_pose.xy) * 2.0;
+// How much of a lash is at `e`, in half sizes of the eye from its middle.
+float lashes(vec2 e, float side, float down, float aspect) {
+    // The rim of the lid: thin at her nose, fuller towards the outer corner.
+    float lid_y = mix(-1.06, 0.58, down) * sqrt(max(1.0 - e.x * e.x / 1.16, 0.0));
+    float outward = -e.x * side;
+    float thick = mix(0.045, 0.115, smoothstep(-1.05, 0.55, outward)) * (1.0 - smoothstep(0.75, 1.12, outward) * 0.6);
+    float line = (1.0 - smoothstep(thick - 0.03, thick + 0.03, abs(e.y - lid_y - thick * 0.35)))
+               * (1.0 - smoothstep(0.98, 1.08, abs(e.x)));
+    // Fine lashes along it, longer on the outside. They swing from up to down as it shuts,
+    // each one bent a little and thin at its tip.
+    float swing = smoothstep(0.15, 0.85, down);
+    for (int n = 0; n < 13; n++) {
+        float at = -0.62 + 0.138 * float(n);
+        vec2 root = vec2(-side * at, mix(-1.06, 0.58, down) * sqrt(max(1.0 - at * at / 1.16, 0.0)));
+        float reach = mix(0.13, 0.40, smoothstep(-0.8, 0.8, at)) * (0.90 + 0.10 * cos(float(n) * 2.4));
+        vec2 to = vec2(-side * mix(0.02, 0.62, smoothstep(-0.5, 1.05, at)), mix(-0.95, 0.80, swing)) * reach;
+        float along = clamp(dot(e - root, to) / dot(to, to), 0.0, 1.0);
+        vec2 bent = to * along + vec2(-side * 0.10, -0.16 * swing) * reach * along * along;
+        float d = length((e - root - bent) * vec2(aspect, 1.0));
+        float w = 0.040 * (1.0 - 0.8 * along);
+        line = max(line, (1.0 - smoothstep(w - 0.015, w + 0.02, d)) * (1.0 - 0.45 * along));
+    }
+    return line;
+}
+
+vec4 pick_cup(vec2 t, vec2 from, vec2 to) {
+    if (t != clamp(t, from, to)) return vec4(0.0);
+    return textureLod(cup_arm, t / vec2(660.0, 680.0), max(log2(pixel / scale * 1.25), 0.0));
+}
+
+// A forearm turns about the elbow, and the hand about the wrist.
+vec4 forearm(vec2 q) {
+    vec2 d = (q - cup_pose.xy) * 2.0;
     d = apply_rot(vec2(cos(cup_pose.z), -sin(cup_pose.z)), d);
-    float w = smoothstep(205.0, 295.0, -d.y);
-    float bend = cup_pose.w * w;
+    float bend = cup_pose.w * smoothstep(205.0, 295.0, -d.y);
     d.y += 250.0;
     d = apply_rot(vec2(cos(bend), -sin(bend)), d);
-    vec2 t = (d + vec2(170.0, 290.0)) / vec2(440.0, 680.0);
-    if (t != clamp(t, 0.0, 1.0)) return vec4(0.0);
-    return textureLod(cup_arm, t, max(log2(pixel / scale * 1.25), 0.0));
+    return pick_cup(d + vec2(170.0, 290.0), vec2(1.0), vec2(438.0, 678.0));
+}
+
+// The coffee in the middle, and a hand from each side around it.
+vec4 cup(vec2 q) {
+    q *= 0.625;
+    vec4 c = pick_cup((q - vec2(319.0, cup_y)) * 2.0 + vec2(550.0, 140.0), vec2(446.0, 2.0), vec2(658.0, 278.0));
+    vec4 near = forearm(vec2(638.0 - q.x, q.y));
+    c = near + c * (1.0 - near.a);
+    near = forearm(q);
+    return near + c * (1.0 - near.a);
 }
 
 vec4 sali(vec2 p) {
@@ -123,7 +160,7 @@ vec4 sali(vec2 p) {
         }
     }
 
-    vec4 held = has_cup > 0.5 ? cup(q) : vec4(0.0);
+    vec4 held = cup_y > 0.5 ? cup(q) : vec4(0.0);
 
     // Smooth neck & 3D head articulation (head & neck carry most of the gaze, like a real human).
     float w_head = smoothstep(neck.y + 65.0 / scale, neck.y - 60.0 / scale, q.y);
@@ -217,8 +254,8 @@ vec4 sali(vec2 p) {
             float down = min(blink / 0.84, 1.0);
             float lid_y = mix(-1.06, 0.58, down) * round_eye;
             // Wider on the outside, where the painted lashes sweep out.
-            vec2 wide = (e - vec2(0.0, 0.04)) / vec2(mix(1.44, 1.32, smoothstep(-0.9, 0.3, e.x * side)), e.y < 0.0 ? 1.43 : 1.54);
-            float around = 1.0 - smoothstep(0.78, 1.04, length(wide));
+            vec2 wide = (e - vec2(0.0, 0.04)) / vec2(mix(1.44, 1.32, smoothstep(-0.9, 0.3, e.x * side)), e.y < 0.0 ? 1.43 : 1.66);
+            float around = 1.0 - smoothstep(0.84, 1.05, length(wide));
             // The lower lid rises to meet it, so the eye never looks see-through.
             float shut = smoothstep(0.60, 0.98, down);
             float low_y = mix(1.45, 0.50, shut) * max(round_eye, 0.35);
@@ -257,29 +294,16 @@ vec4 sali(vec2 p) {
             lid_rgb = mix(lid_rgb, skin, step(lid, cover));
             lid = max(lid, cover);
 
-            // The rim of the lid: thin at her nose, fuller towards the outer corner.
-            float outward = -e.x * side;
-            float full = smoothstep(-1.05, 0.55, outward);
-            float thick = mix(0.030, 0.105, full) * (1.0 - smoothstep(0.75, 1.12, outward) * 0.75);
-            float line = (1.0 - smoothstep(thick - edge, thick + edge, abs(e.y - lid_y - thick * 0.35)))
-                       * (1.0 - smoothstep(1.02, 1.12, abs(e.x)));
-            // Fine lashes along it, longer on the outside. They swing from up to down as it shuts,
-            // each one bent a little and thin at its tip.
-            float swing = smoothstep(0.15, 0.85, down);
-            float fine = pixel / scale / eyes[i].w;
-            for (int n = 0; n < 13; n++) {
-                float at = -0.62 + 0.138 * float(n);
-                float root_x = -side * at;
-                float root_y = mix(-1.06, 0.58, down) * sqrt(max(1.0 - at * at / 1.16, 0.0));
-                float grown = smoothstep(-0.8, 0.8, at);
-                float reach = mix(0.13, 0.40, grown) * (0.90 + 0.10 * cos(float(n) * 2.4));
-                vec2 to = vec2(-side * mix(0.02, 0.62, smoothstep(-0.5, 1.05, at)), mix(-0.95, 0.80, swing)) * reach;
-                vec2 from_root = e - vec2(root_x, root_y);
-                float along = clamp(dot(from_root, to) / dot(to, to), 0.0, 1.0);
-                vec2 bent = to * along + vec2(-side * 0.10, -0.16 * swing) * reach * along * along;
-                float d = length((from_root - bent) * vec2(eyes[i].z / eyes[i].w, 1.0));
-                float w = 0.036 * (1.0 - 0.8 * along);
-                line = max(line, (1.0 - smoothstep(w - fine * 0.5, w + fine * 0.9, d)) * (1.0 - 0.45 * along));
+            // Her lashes are finer than a screen pixel, so they are looked at in eight places inside
+            // it. Otherwise they would break into dots, and the rim into steps.
+            float line = 0.0;
+            if (e.y > min(lid_y, 0.0) - 0.75 && e.y < max(lid_y, 0.0) + 0.75) {
+                vec2 dot_size = pixel / scale / eyes[i].zw;
+                for (int k = 0; k < 8; k++) {
+                    vec2 inside_px = vec2(float(k) + 0.5, mod(float(k) * 3.0, 8.0) + 0.5) / 8.0 - 0.5;
+                    line += lashes(e + inside_px * dot_size * 1.25, side, down, eyes[i].z / eyes[i].w);
+                }
+                line /= 8.0;
             }
             lash = max(lash, line * smoothstep(0.05, 0.30, blink));
         }

@@ -127,6 +127,7 @@ pub struct Avatar {
     last_hover_wave: f64,
     last_needed: f64,
     asleep: bool,
+    asleep_at: f64,
     hovers: usize,
     changing: Option<(f64, Art, Art)>,
 
@@ -187,6 +188,7 @@ impl Default for Avatar {
             last_hover_wave: -10.0,
             last_needed: 0.0,
             asleep: false,
+            asleep_at: 0.0,
             hovers: 0,
             changing: None,
             seated: false,
@@ -254,6 +256,9 @@ impl Avatar {
         }
         let was = self.asleep;
         self.asleep = self.action.is_none() && now - self.last_needed > SLEEPS_AFTER;
+        if !was {
+            self.asleep_at = now;
+        }
         was && !self.asleep
     }
 
@@ -296,6 +301,7 @@ impl Avatar {
         self.scale()
             * match self.art() {
                 Art::Sit | Art::SitCozy | Art::SitWave | Art::Coffee => vec2(200.0, 318.0),
+                Art::Sleep | Art::MollySleep => vec2(284.0, 126.0),
                 Art::ReadBook | Art::WorkLaptop => vec2(178.0, 286.0),
                 Art::MollySit | Art::MollyLanded | Art::MollySketch | Art::MollyLaptop => vec2(206.0, 296.0),
                 Art::Landed => vec2(206.0, 310.0),
@@ -314,6 +320,7 @@ impl Avatar {
         self.scale()
             * match self.art() {
                 Art::Sit | Art::SitCozy | Art::SitWave | Art::Coffee => 196.0,
+                Art::Sleep | Art::MollySleep => 58.0,
                 Art::ReadBook | Art::WorkLaptop => 180.0,
                 Art::MollySit | Art::MollyLanded | Art::MollySketch | Art::MollyLaptop => 200.0,
                 Art::MollyScared | Art::MollyFall => 318.0,
@@ -785,7 +792,7 @@ impl Avatar {
         }
         mood.character = self.character;
         mood.resting = self.seated;
-        mood.asleep = self.asleep;
+        mood.asleep = if self.asleep { (now - self.asleep_at) as f32 + 0.01 } else { 0.0 };
         mood.alt_pose = self.alt_pose;
 
         // Right-click triggers fun active showcase moves; hovering triggers a real visual hand-wave
@@ -854,14 +861,14 @@ impl Avatar {
         } else {
             match self.changing {
                 Some((start, from_art, to_art)) => {
-                    if desired_art.is_low() != to_art.is_low() {
+                    if desired_art.depth() != to_art.depth() {
                         self.changing = Some((now, self.rig.art, desired_art));
                     } else {
                         self.changing = Some((start, from_art, desired_art));
                     }
                 }
                 None => {
-                    if self.rig.art.is_low() != desired_art.is_low() {
+                    if self.rig.art.depth() != desired_art.depth() {
                         self.changing = Some((now, self.rig.art, desired_art));
                     } else {
                         self.rig.art = desired_art;

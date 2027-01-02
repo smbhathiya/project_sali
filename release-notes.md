@@ -15,7 +15,7 @@ Sali is a small desktop companion for Windows.
 ## New in this version
 
 - **New moves for every girl:** a workout, a sneeze, a stretch and a bow. Sali also drinks coffee, dances, listens to music, and giggles when you tickle her with the mouse.
-- **She falls asleep** on the ground when nobody has needed her for four minutes. Point at her or talk to her, and she wakes up and stretches.
+- **She falls asleep** when nobody has needed her for four minutes: she nods off, then lies down on the ground with a pillow and a blanket. Point at her or talk to her, and she wakes up and stretches.
 - **Put her down gently** and she bows. Drop her and she still falls.
 - **Better looking girls:** natural eyelids and blinks, cleaner hair and edges, the same size in every pose, Molly as big as Sali, and a smile that stays while she speaks.
 - **Go online or offline.** A switch beside your name, under People. Offline, others see you as offline and can't send you anything, and you can still read your chats.
