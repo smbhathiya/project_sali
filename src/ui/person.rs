@@ -56,8 +56,7 @@ impl Character {
             },
             Self::Chloe => match pose {
                 Art::Stand | Art::StandRelax | Art::Back => Art::Chloe,
-                Art::Sit | Art::Coffee | Art::CoffeeSip => Art::ChloeSit,
-                Art::SitCozy => Art::ChloeSitCozy,
+                Art::Sit | Art::SitCozy | Art::Coffee | Art::CoffeeSip => Art::ChloeSit,
                 Art::SitWave => Art::ChloeSitWave,
                 Art::ReadBook => Art::ChloeReadBook,
                 Art::WorkLaptop => Art::ChloeWorkLaptop,
@@ -112,7 +111,6 @@ pub enum Art {
     CoffeeSip,
     /// Chloe's own pictures of the poses above.
     ChloeSit,
-    ChloeSitCozy,
     ChloeSitWave,
     ChloeReadBook,
     ChloeWorkLaptop,
@@ -143,7 +141,7 @@ struct Layout {
 }
 
 impl Art {
-    pub const COUNT: usize = 37;
+    pub const COUNT: usize = 36;
     #[cfg(test)]
     pub const ALL: [Self; Self::COUNT] = [
         Self::Stand,
@@ -173,7 +171,6 @@ impl Art {
         Self::Coffee,
         Self::CoffeeSip,
         Self::ChloeSit,
-        Self::ChloeSitCozy,
         Self::ChloeSitWave,
         Self::ChloeReadBook,
         Self::ChloeWorkLaptop,
@@ -189,7 +186,6 @@ impl Art {
     pub fn shape(self) -> Self {
         match self {
             Self::ChloeSit => Self::Sit,
-            Self::ChloeSitCozy => Self::SitCozy,
             Self::ChloeSitWave => Self::SitWave,
             Self::ChloeReadBook => Self::ReadBook,
             Self::ChloeWorkLaptop => Self::WorkLaptop,
@@ -252,7 +248,6 @@ impl Art {
             Self::CoffeeSip => include_bytes!("../../assets/coffee_sip.png"),
             Self::MollyLanded => include_bytes!("../../assets/molly_landed.png"),
             Self::ChloeSit => include_bytes!("../../assets/chloe_sit.png"),
-            Self::ChloeSitCozy => include_bytes!("../../assets/chloe_sit_cozy.png"),
             Self::ChloeSitWave => include_bytes!("../../assets/chloe_sit_wave.png"),
             Self::ChloeReadBook => include_bytes!("../../assets/chloe_read_book.png"),
             Self::ChloeWorkLaptop => include_bytes!("../../assets/chloe_work_laptop.png"),
@@ -339,7 +334,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     -0.335,
-                    [485.0, 170.0, 25.5, 17.0, 564.5, 142.0, 21.0, 16.0],
+                    [485.0, 169.0, 26.0, 18.5, 567.0, 139.0, 22.0, 18.0],
                     [551.0, 208.0, 37.0, 10.5],
                 )),
             },
@@ -354,7 +349,7 @@ impl Art {
                 wave_pivot: [670.0, 495.0, 225.0, 1.0],
                 face: Some((
                     0.022,
-                    [436.0, 175.0, 25.5, 17.0, 524.0, 177.0, 25.5, 17.0],
+                    [437.0, 176.0, 23.0, 16.5, 524.0, 178.5, 23.0, 17.0],
                     [480.0, 240.0, 39.0, 11.0],
                 )),
             },
@@ -369,7 +364,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     -0.254,
-                    [440.0, 393.0, 35.5, 24.5, 559.0, 361.0, 32.5, 23.5],
+                    [441.0, 390.0, 36.0, 25.0, 563.0, 357.0, 30.0, 25.0],
                     [520.0, 464.0, 52.0, 14.0],
                 )),
             },
@@ -384,7 +379,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     0.042,
-                    [473.0, 213.0, 28.0, 21.5, 565.0, 217.0, 27.0, 21.5],
+                    [478.0, 216.0, 26.0, 20.0, 570.0, 218.0, 24.0, 20.0],
                     [518.0, 294.0, 30.0, 16.0],
                 )),
             },
@@ -399,7 +394,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     0.275,
-                    [501.0, 379.0, 31.0, 23.5, 590.0, 405.0, 26.0, 22.5],
+                    [500.0, 377.0, 31.0, 25.0, 591.0, 399.0, 25.0, 22.0],
                     [522.0, 472.0, 30.0, 20.0],
                 )),
             },
@@ -414,7 +409,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     0.122,
-                    [479.0, 394.0, 37.0, 25.5, 596.0, 409.0, 33.0, 25.5],
+                    [489.0, 386.0, 36.0, 24.0, 613.0, 402.0, 33.0, 24.0],
                     [530.0, 495.0, 52.0, 14.0],
                 )),
             },
@@ -429,7 +424,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     -0.253,
-                    [446.0, 169.0, 24.5, 16.5, 529.0, 147.0, 22.0, 15.5],
+                    [446.0, 172.0, 25.0, 17.5, 523.0, 144.0, 20.0, 18.0],
                     [506.0, 218.0, 36.0, 11.0],
                 )),
             },
@@ -444,7 +439,7 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     0.163,
-                    [463.0, 413.0, 39.0, 26.5, 584.0, 435.0, 31.5, 24.5],
+                    [457.0, 411.0, 35.0, 25.0, 574.0, 432.0, 30.0, 24.0],
                     [506.0, 520.0, 52.0, 14.0],
                 )),
             },
@@ -459,78 +454,75 @@ impl Art {
                 wave_pivot: [0.0; 4],
                 face: Some((
                     -0.291,
-                    [516.0, 181.0, 30.0, 21.0, 591.0, 158.0, 23.0, 20.0],
+                    [522.0, 184.0, 29.0, 21.0, 594.0, 155.0, 21.0, 20.5],
                     [586.0, 228.0, 36.0, 11.0],
                 )),
             },
-            Self::ChloeSit => Layout {
-                bun: NO_BUN,
-                eye_bias: [-0.28, -0.04],
-                face: Some((-0.186, [427.8, 500.9, 45.0, 31.5, 543.3, 478.3, 34.5, 30.0], [524.8, 581.9, 54.0, 16.5])),
-                ..Self::Sit.layout()
-            },
-            Self::ChloeSitCozy => Layout {
-                bun: NO_BUN,
-                eye_bias: [-0.28, -0.04],
-                face: Some((-0.012, [414.0, 483.7, 45.0, 31.5, 531.6, 481.5, 34.5, 30.0], [495.5, 580.4, 54.0, 16.5])),
-                ..Self::SitCozy.layout()
+            Self::ChloeSit | Self::ChloeReadBook | Self::ChloeWorkLaptop => Layout {
+                ground: [512.0, 1454.0],
+                // Her own body is larger on these pictures, so that her head has the size it has when she stands.
+                scale: 0.704,
+                hips_y: 1155.0,
+                neck: [554.0, 691.0],
+                face: Some((
+                    -0.291,
+                    [507.1, 489.5, 41.2, 29.8, 609.3, 448.3, 29.8, 29.1],
+                    [598.0, 552.0, 51.1, 15.6],
+                )),
+                ..Self::Chloe.layout()
             },
             Self::ChloeSitWave => Layout {
-                bun: NO_BUN,
-                eye_bias: [-0.28, -0.04],
-                face: Some((-0.186, [427.8, 500.9, 45.0, 31.5, 543.3, 478.3, 34.5, 30.0], [524.8, 581.9, 54.0, 16.5])),
-                ..Self::SitWave.layout()
-            },
-            Self::ChloeReadBook => Layout {
-                bun: NO_BUN,
-                eye_bias: [-0.28, -0.04],
-                face: Some((-0.116, [454.2, 532.0, 43.5, 30.4, 567.1, 518.0, 33.4, 29.0], [542.3, 616.7, 52.2, 15.9])),
-                ..Self::ReadBook.layout()
-            },
-            Self::ChloeWorkLaptop => Layout {
-                bun: NO_BUN,
-                eye_bias: [-0.28, -0.04],
-                face: Some((-0.116, [454.2, 532.0, 43.5, 30.4, 567.1, 518.0, 33.4, 29.0], [542.3, 616.7, 52.2, 15.9])),
-                ..Self::WorkLaptop.layout()
+                wave_pivot: [782.0, 1078.0, 560.0, 1.0],
+                ..Self::ChloeSit.layout()
             },
             Self::ChloeListenMusic => Layout {
                 bun: NO_BUN,
                 eye_bias: [-0.22, -0.04],
-                face: Some((-0.288, [511.0, 191.1, 25.2, 17.0, 595.7, 165.5, 22.7, 16.0], [574.5, 239.4, 37.1, 11.3])),
+                face: Some((-0.288, [515.0, 194.0, 25.5, 18.0, 594.0, 164.0, 21.0, 18.0], [574.5, 239.4, 37.1, 11.3])),
                 ..Self::Chloe.layout()
             },
-            Self::ChloeDragDangle => Layout {
-                bun: NO_BUN,
+            Self::ChloeDragDangle | Self::ChloeScared => Layout {
                 eye_bias: [0.0, 0.0],
-                face: Some((0.147, [515.4, 312.4, 32.2, 24.7, 620.2, 328.0, 31.0, 24.7], [557.2, 410.4, 34.5, 18.4])),
-                ..Self::DragDangle.layout()
+                face: Some((
+                    -0.291,
+                    [521.5, 181.8, 22.0, 16.9, 595.6, 158.0, 20.3, 16.9],
+                    [575.0, 233.1, 25.3, 13.5],
+                )),
+                ..Self::Chloe.layout()
             },
             Self::ChloeFall => Layout {
-                bun: NO_BUN,
-                eye_bias: [0.05, 0.12],
-                face: Some((0.275, [493.4, 464.7, 35.6, 27.0, 595.7, 494.6, 29.9, 25.9], [517.5, 571.6, 34.5, 23.0])),
-                ..Self::Fall.layout()
+                ground: [505.0, 1504.0],
+                scale: 1.03,
+                neck: [600.0, 372.0],
+                eye_bias: [0.0, 0.0],
+                face: Some((
+                    -0.169,
+                    [575.7, 212.1, 21.3, 16.4, 649.7, 197.9, 19.7, 16.4],
+                    [621.1, 267.7, 24.6, 13.1],
+                )),
+                ..Self::Chloe.layout()
             },
             Self::ChloeLanded => Layout {
-                bun: NO_BUN,
+                ground: [512.0, 1455.0],
+                scale: 0.704,
+                hips_y: 1069.0,
+                neck: [557.0, 605.0],
                 eye_bias: [0.0, 0.0],
-                face: Some((0.042, [440.7, 443.5, 42.0, 32.2, 578.7, 449.5, 40.5, 32.2], [508.2, 565.0, 45.0, 24.0])),
-                ..Self::Landed.layout()
-            },
-            Self::ChloeScared => Layout {
-                bun: NO_BUN,
-                eye_bias: [0.0, 0.0],
-                face: Some((0.077, [492.5, 343.4, 33.0, 25.4, 600.9, 351.9, 31.9, 25.4], [542.3, 440.8, 35.4, 18.9])),
-                ..Self::Scared.layout()
+                face: Some((
+                    -0.291,
+                    [509.6, 400.0, 31.2, 24.0, 614.7, 366.2, 28.8, 24.0],
+                    [585.6, 472.8, 36.0, 19.2],
+                )),
+                ..Self::Chloe.layout()
             },
             Self::ChloeWave => Layout {
                 // Her elbow, and how far it is to her fingers.
-                wave_pivot: [744.0, 585.0, 300.0, 1.0],
+                wave_pivot: [720.0, 610.0, 440.0, 1.0],
                 ..Self::Chloe.layout()
             },
             Self::MollyLanded => Layout {
                 eye_bias: [0.0, 0.0],
-                face: Some((-0.254, [421.3, 369.4, 38.1, 29.2, 542.5, 338.1, 36.7, 29.2], [511.9, 456.9, 40.8, 21.8])),
+                face: Some((-0.254, [432.0, 370.0, 35.0, 29.0, 551.0, 338.0, 31.0, 28.0], [511.9, 456.9, 40.8, 21.8])),
                 ..Self::MollySit.layout()
             },
             Self::Sit => Layout {

@@ -55,8 +55,11 @@ another colour, a symbol or a photo, then or later in Settings. Others see your 
 while chat is on.
 
 **Settings** also shows a picture of each companion to choose from: Nova (the pill),
-Sali or Molly. Molly has one picture so far, so she always stands. You can switch between Light, Dark
-and Same as Windows there too. Each one comes to her own name: "Hey Nova", "Hey Sali" or "Hey Molly".
+Sali, Molly or Chloe. You can switch between Light, Dark
+and Same as Windows there too. Each one comes to her own name: "Hey Nova", "Hey Sali", "Hey Molly" or "Hey Chloe".
+
+Pick a girl up and drop her, and she falls. Lower her gently to the floor and let go, and she bows
+instead. Sali giggles at some touches of the mouse, and drinks coffee now and then.
 
 While a girl is on the screen, **Her size** in Settings makes her smaller or bigger, from 60% to
 160%. Her feet stay where they are.
@@ -66,8 +69,8 @@ While a girl is on the screen, **Her size** in Settings makes her smaller or big
 Write a note in the Notes tab and choose when to be reminded, or **No** for a plain note. A
 reminder pops up and stays until you press **Done** or **In 10 minutes**.
 
-- Reminders, messages, warnings and updates appear below Nova, or as a speech bubble of Sali or
-  Molly. If none of them is on the screen, or the panel is open beside a girl, they are in the top right
+- Reminders, messages, warnings and updates appear below Nova, or as a speech bubble of the
+  girl you chose. If none of them is on the screen, or the panel is open beside a girl, they are in the top right
   corner. While the panel hangs below Nova, only reminders come there; the rest waits.
 - Reminders need Sali to be running. One that was missed shows the next time you start her.
 - New messages from people, nearly full memory or disks, a low battery and a processor that is
@@ -133,7 +136,7 @@ Sinhala answer is shown but not spoken.
 Without the files, Sali
 uses the recognition that comes with Windows, which is much weaker and knows no Sinhala.
 
-**Hey Sali, Hey Molly, Hey Nova.** Turn this on in Settings, under Voice, and say the name of the one
+**Hey Sali, Hey Molly, Hey Chloe, Hey Nova.** Turn this on in Settings, under Voice, and say the name of the one
 you chose, such as "Hey Nova, what time is it?", while you see
 the pill or the girl. Light runs out from the pill, or the girl waves, and you can go on speaking at
 once. The microphone is then on all the time, and a thin ring around it says so. The sound stays on
