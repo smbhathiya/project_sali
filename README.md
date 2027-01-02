@@ -227,6 +227,11 @@ send it.
   files in shared folders that are less than a day old.
 - A browser's cache can't be cleaned while that browser is running.
 - Deleted cache files can't be restored, so the app asks before it deletes.
+- **Automatic clean-up** in Settings is off until you turn it on. Then Sali doesn't ask: when memory
+  has been over 80% full for 20 seconds, background apps give back what they aren't using, at most
+  every 30 minutes. Once a day, while the PC is calm, plugged in and not filled by a game, she
+  deletes temporary files and crash reports older than 7 days. Browser and graphics caches stay,
+  because pages and games are slower without them.
 - Claude gets six fixed tools and nothing else: no command line and no access to your files.
   The app itself waits for your Allow before it cleans or closes anything, and no answer
   within two minutes counts as Deny.

@@ -21,6 +21,7 @@ mod profile;
 mod update;
 pub mod talk;
 mod theme;
+mod tidy;
 
 pub use acting::Action;
 use person::Character;
@@ -194,6 +195,7 @@ pub struct App {
     glass: glass::Glass,
     device: device::Device,
     boost: boost::Boost,
+    tidy: tidy::Tidy,
     ears: ears::Ears,
     /// The name of the microphone, for the settings.
     microphone: Option<String>,
@@ -372,6 +374,7 @@ impl App {
             glass,
             device: Default::default(),
             boost: Default::default(),
+            tidy: Default::default(),
             ears: Default::default(),
             microphone: None,
             toolbox: toolbox::Toolbox::new(
@@ -485,7 +488,7 @@ impl App {
         if let Some(news) = self.boost.news() {
             self.notices.push(news);
         }
-        self.look_after(now, alerts.warnings);
+        self.look_after(ctx, now, alerts.warnings);
         if !windows::can_interrupt() {
             self.notices.hold();
             return;
@@ -551,7 +554,7 @@ impl App {
     }
 
     /// The focus timer, the connection and the weekly report.
-    fn look_after(&mut self, now: f64, warnings: bool) {
+    fn look_after(&mut self, ctx: &Context, now: f64, warnings: bool) {
         let tool = |tool, title: &str, text: &str| notice::News {
             title: title.into(),
             text: text.into(),
@@ -572,6 +575,16 @@ impl App {
                 ("The internet is back", "Everything can connect again.")
             };
             self.notices.push(tool(Tool::Speed, title, text));
+        }
+        if let Ok(notes) = &mut self.notes
+            && notes.alerts().tidy
+        {
+            let mut alerts = notes.alerts();
+            let gone = self.tidy.look(ctx, &self.tools.monitor.snapshot(), now, &mut alerts.tidied);
+            notes.set_alerts(alerts);
+            if gone > 0 {
+                self.toolbox.week.cleaned(gone);
+            }
         }
         let freed = self.toolbox.clean.take_freed();
         if freed > 0 {
@@ -1044,6 +1057,10 @@ impl App {
         });
         ui.add_space(4.0);
         if let Ok(notes) = &mut self.notes {
+            let mut alerts = notes.alerts();
+            self.tidy.show(ui, &mut alerts.tidy);
+            notes.set_alerts(alerts);
+            ui.add_space(4.0);
             theme::card(ui, |ui| {
                 theme::heading(ui, icons::BELL, "Notifications");
                 let mut alerts = notes.alerts();

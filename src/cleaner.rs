@@ -115,8 +115,17 @@ impl Cleaner {
         self.run(category, true)
     }
 
+    /// Like `clean`, but keeps everything from the last `days` days.
+    pub fn clean_older(&self, category: &Category, days: u32) -> Tally {
+        self.walk_all(category, Some(SystemTime::now() - DAY * days.max(1)), true)
+    }
+
     fn run(&self, category: &Category, delete: bool) -> Tally {
         let cutoff = category.keep_recent.then(|| SystemTime::now() - DAY);
+        self.walk_all(category, cutoff, delete)
+    }
+
+    fn walk_all(&self, category: &Category, cutoff: Option<SystemTime>, delete: bool) -> Tally {
         let mut tally = Tally::default();
         for root in self.targets(category.id) {
             walk(&root, cutoff, delete, &mut tally);
@@ -228,6 +237,16 @@ mod tests {
         assert!(old.exists(), "scanning must not delete");
         assert_eq!(cleaner.clean(temp).files, 1);
         assert!(!old.exists() && new.exists());
+    }
+
+    #[test]
+    fn keeps_a_week_of_files_when_it_cleans_by_itself() {
+        let (dir, cleaner) = setup();
+        let (old, newer) = (dir.path().join("Temp/old"), dir.path().join("Temp/newer"));
+        write(&old, 8);
+        write(&newer, 6);
+        assert_eq!(cleaner.clean_older(category("temp").unwrap(), 7).files, 1);
+        assert!(!old.exists() && newer.exists());
     }
 
     #[test]

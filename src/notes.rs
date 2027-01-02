@@ -88,6 +88,12 @@ pub struct Alerts {
     /// Sali was added to the apps that start with Windows. It happens once; then it is up to you.
     #[serde(default)]
     pub startup: bool,
+    /// Free memory and delete old temporary files without asking.
+    #[serde(default)]
+    pub tidy: bool,
+    /// When old files were deleted by itself last.
+    #[serde(default)]
+    pub tidied: i64,
 }
 
 impl Default for Alerts {
@@ -104,6 +110,8 @@ impl Default for Alerts {
             natural: true,
             speaker: first_voice(),
             startup: false,
+            tidy: false,
+            tidied: 0,
         }
     }
 }
