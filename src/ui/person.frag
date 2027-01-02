@@ -284,13 +284,17 @@ vec4 sali(vec2 p) {
         if (blink > 0.015) {
             float side = (i == 0) ? 1.0 : -1.0;            // towards her nose
             float edge = max(pixel / scale / eyes[i].w, 0.03);
+            // The far eye of a turned head is a smaller one, so its lid is too.
+            float far = smoothstep(0.95, 0.80, eyes[i].z / max(eyes[0].z, eyes[1].z));
+            vec2 whole = e;
+            e = (e - vec2(0.05 * side, 0.06) * far) / mix(vec2(1.0), vec2(0.90, 0.80), far);
             float round_eye = sqrt(max(1.0 - e.x * e.x / 1.16, 0.0));
             // Most blinks go to about 0.9: the eye has to be quite shut by then.
             float down = min(blink / 0.84, 1.0);
             float lid_y = mix(-1.06, 0.58, down) * round_eye;
             // Wider on the outside, where the painted lashes sweep out.
-            vec2 wide = (e - vec2(0.0, 0.04)) / vec2(mix(1.44, 1.32, smoothstep(-0.9, 0.3, e.x * side)), e.y < 0.0 ? 1.52 : 1.66);
-            float around = 1.0 - smoothstep(0.84, 1.05, length(wide));
+            vec2 wide = (whole - vec2(0.0, 0.04)) / vec2(mix(mix(1.44, 1.30, far), 1.32, smoothstep(-0.9, 0.3, whole.x * side)), whole.y < 0.0 ? mix(1.52, 1.40, far) : 1.66);
+            float around = 1.0 - smoothstep(mix(0.84, 0.90, far), 1.05, length(wide));
             // The lower lid rises to meet it, so the eye never looks see-through.
             float shut = smoothstep(0.60, 0.98, down);
             float low_y = mix(1.45, 0.50, shut) * max(round_eye, 0.35);
@@ -312,7 +316,7 @@ vec4 sali(vec2 p) {
                 vec4 near = pick(eyes[i].xy + apply_rot(back_cs, at * eyes[i].zw));
                 vec3 tone = near.rgb / max(near.a, 0.01);
                 float bare = near.a * smoothstep(0.76, 0.88, tone.g / max(bridge.g, 0.01));
-                vec2 away = e - at;
+                vec2 away = whole - at;
                 float weight = bare / pow(dot(away, away) + 0.05, 2.0);
                 skin += tone * weight;
                 sum += weight;

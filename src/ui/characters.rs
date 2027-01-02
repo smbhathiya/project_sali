@@ -77,7 +77,10 @@ fn card(ui: &mut Ui, width: f32, mode: AvatarMode, picture: &TextureHandle, on: 
 fn load(ctx: &Context, mode: AvatarMode) -> TextureHandle {
     let (png, [left, top, right, bottom]): (&[u8], [f32; 4]) = match mode {
         AvatarMode::Liquid => (include_bytes!("../../assets/pill.png"), [0.0, 0.0, 1.0, 1.0]),
-        AvatarMode::Girl(Character::Sali) => (Art::Stand.png(), [0.18, 0.0, 0.79, 0.5]),
+        AvatarMode::Girl(Character::Sali) => {
+            // With her irises, which the app otherwise draws into her eyes.
+            (include_bytes!("../../assets/sali_card.png"), [0.0, 0.0, 1.0, 1.0])
+        },
         AvatarMode::Girl(Character::Molly) => (Art::Molly.png(), [0.20, 0.0, 0.74, 0.44]),
     };
     let image = image::load_from_memory(png).expect("our own picture");
