@@ -92,6 +92,27 @@ fn write_avatar_mode(file: &Path, mode: AvatarMode) -> std::io::Result<()> {
     std::fs::write(file, tag)
 }
 
+fn girl_size_file() -> Option<PathBuf> {
+    Some(avatar_file()?.with_file_name("girl-size.txt"))
+}
+
+fn read_girl_size(file: &Path) -> f32 {
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let size = text.trim().parse().ok().filter(|s: &f32| s.is_finite());
+    size.map_or(1.0, |s| s.clamp(*avatar::SIZES.start(), *avatar::SIZES.end()))
+}
+
+fn write_girl_size(file: &Path, size: f32) -> std::io::Result<()> {
+    if let Some(folder) = file.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(file, format!("{size:.2}"))
+}
+
+fn initial_girl_size() -> f32 {
+    girl_size_file().map_or(1.0, |f| read_girl_size(&f))
+}
+
 fn initial_avatar_mode() -> AvatarMode {
     avatar_file().map_or(AvatarMode::Liquid, |f| read_avatar_mode(&f))
 }
@@ -148,6 +169,8 @@ pub struct App {
     tools: Tools,
     mode: AvatarMode,
     avatar: avatar::Avatar,
+    /// The size that her window was last asked to have.
+    girl_window: Vec2,
     liquid: liquid::Liquid,
     glass: glass::Glass,
     device: device::Device,
@@ -204,7 +227,7 @@ pub fn options() -> eframe::NativeOptions {
     };
     let size = match initial_avatar_mode() {
         AvatarMode::Liquid => liquid::SIZE,
-        AvatarMode::Girl => avatar::SIZE,
+        AvatarMode::Girl => avatar::SIZE * initial_girl_size(),
     };
     eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
@@ -308,10 +331,13 @@ impl App {
         let people = people::People::new(ctx);
         let panel = people.is_new();
         let chat = chat::Chat::new(ctx, bridge, helper, tools.approvals.clone());
+        let mut avatar = avatar::Avatar::new(person);
+        avatar.zoom = initial_girl_size();
         let mut app = Self {
+            girl_window: avatar.size(),
             tools,
             mode: initial_avatar_mode(),
-            avatar: avatar::Avatar::new(person),
+            avatar,
             liquid: liquid::Liquid::new(liquid_shader),
             glass,
             device: Default::default(),
@@ -611,7 +637,7 @@ impl App {
                     ui.max_rect().center() + vec2(4.0 - pill.x * 0.5, 2.0 - pill.y * 0.5)
                 }
                 AvatarMode::Girl => {
-                    ui.max_rect().center_bottom() - vec2(-52.0, self.avatar.body().y - 8.0)
+                    ui.max_rect().center_bottom() - vec2(-52.0 * self.avatar.zoom, self.avatar.body().y - 8.0)
                 }
             };
             let count = unread.min(99).to_string();
@@ -634,7 +660,7 @@ impl App {
         if self.mode != AvatarMode::Girl || !self.shown || !self.chat.waits_for_name() {
             return;
         }
-        let at = ui.max_rect().center_bottom() - vec2(58.0, self.avatar.body().y - 26.0);
+        let at = ui.max_rect().center_bottom() - vec2(58.0 * self.avatar.zoom, self.avatar.body().y - 26.0);
         let font = theme::icon_font(14.0);
         for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
             let edge = egui::Color32::from_black_alpha(150);
@@ -650,6 +676,33 @@ impl App {
         self.starts = None;
     }
 
+    fn girl_size(&mut self, ui: &mut Ui) {
+        ui.add_space(4.0);
+        ui.label(theme::strong("Her size"));
+        ui.horizontal(|ui| {
+            // As tall as the buttons, so that everything stands in one line.
+            ui.spacing_mut().interact_size.y = 30.0;
+            let before = self.avatar.zoom;
+            let slider = egui::Slider::new(&mut self.avatar.zoom, avatar::SIZES)
+                .step_by(0.05)
+                .custom_formatter(|n, _| format!("{:.0}%", n * 100.0))
+                .custom_parser(|t| Some(t.trim().trim_end_matches('%').parse::<f64>().ok()? / 100.0));
+            let slider = ui.add(slider);
+            let normal = before != 1.0 && ui.button("Normal size").clicked();
+            if normal {
+                self.avatar.zoom = 1.0;
+            }
+            if self.avatar.zoom != before {
+                ui.ctx().request_repaint_of(ViewportId::ROOT);
+            }
+            if (normal || slider.drag_stopped() || (slider.changed() && !slider.dragged()))
+                && let Some(file) = girl_size_file()
+            {
+                let _ = write_girl_size(&file, self.avatar.zoom);
+            }
+        });
+    }
+
     fn set_avatar_mode(&mut self, ctx: &Context, mode: AvatarMode) {
         if self.mode == mode && self.placed {
             return;
@@ -662,7 +715,10 @@ impl App {
         self.liquid.reset_dock();
         let size = match mode {
             AvatarMode::Liquid => liquid::SIZE,
-            AvatarMode::Girl => avatar::SIZE,
+            AvatarMode::Girl => {
+                self.girl_window = self.avatar.size();
+                self.girl_window
+            }
         };
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::InnerSize(size));
         self.placed = false;
@@ -707,17 +763,25 @@ impl App {
                 }
             }
             AvatarMode::Girl => {
+                let (size, edge) = (self.avatar.size(), self.avatar.edge());
                 if !self.placed {
                     let home = pos2(
-                        scr.right() - avatar::SIZE.x + 20.0,
-                        scr.bottom() - avatar::SIZE.y,
+                        scr.right() - size.x + edge - 17.0,
+                        scr.bottom() - size.y,
                     );
                     self.placed = true;
                     self.clean_frames = 4;
                     ctx.send_viewport_cmd(ViewportCommand::OuterPosition(home));
                 } else if !self.avatar.in_air() {
-                    let settled = avatar_on_floor(win.min, avatar::SIZE, scr);
-                    if win.min.distance(settled) > 1.5 {
+                    // She grows and shrinks around her feet, which stay where they are.
+                    let feet = win.center_bottom();
+                    let settled = avatar_on_floor(feet - vec2(size.x * 0.5, size.y), size, edge, scr);
+                    if self.girl_window != size {
+                        self.girl_window = size;
+                        self.clean_frames = 4;
+                        ctx.send_viewport_cmd(ViewportCommand::InnerSize(size));
+                        ctx.send_viewport_cmd(ViewportCommand::OuterPosition(settled));
+                    } else if win.min.distance(settled) > 1.5 {
                         ctx.send_viewport_cmd(ViewportCommand::OuterPosition(settled));
                     }
                 }
@@ -904,6 +968,9 @@ impl App {
             ));
             if let Some(mode) = theme::icon_choices(ui, self.mode, &AVATARS, &[icons::DROP, icons::PERSON]) {
                 self.set_avatar_mode(&ui.ctx().clone(), mode);
+            }
+            if self.mode == AvatarMode::Girl {
+                self.girl_size(ui);
             }
         });
         ui.add_space(4.0);
@@ -1250,9 +1317,9 @@ fn is_held(ui: &Ui) -> bool {
         || ui.input(|i| i.any_touches() && i.pointer.primary_down())
 }
 
-fn avatar_on_floor(at: Pos2, size: Vec2, screen: Rect) -> Pos2 {
-    let min_x = screen.left() - 40.0;
-    let max_x = (screen.right() - size.x + 40.0).max(min_x);
+fn avatar_on_floor(at: Pos2, size: Vec2, edge: f32, screen: Rect) -> Pos2 {
+    let min_x = screen.left() - edge;
+    let max_x = (screen.right() - size.x + edge).max(min_x);
     pos2(at.x.clamp(min_x, max_x), screen.bottom() - size.y)
 }
 
@@ -1295,6 +1362,19 @@ mod tests {
         for mode in [AvatarMode::Girl, AvatarMode::Liquid] {
             write_avatar_mode(&file, mode).unwrap();
             assert_eq!(read_avatar_mode(&file), mode);
+        }
+    }
+
+    #[test]
+    fn her_size_is_remembered_and_stays_sensible() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("Sali").join("girl-size.txt");
+        assert_eq!(read_girl_size(&file), 1.0);
+        write_girl_size(&file, 1.25).unwrap();
+        assert_eq!(read_girl_size(&file), 1.25);
+        for (text, size) in [("90", 1.6), ("0", 0.6), ("NaN", 1.0), ("big", 1.0)] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(read_girl_size(&file), size);
         }
     }
 
@@ -1445,7 +1525,7 @@ mod tests {
     fn avatar_keeps_horizontal_spot_on_floor() {
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1920.0, 1040.0));
         for x in [0.0, 420.0, 960.0, 1680.0] {
-            let placed = avatar_on_floor(pos2(x, 200.0), avatar::SIZE, screen);
+            let placed = avatar_on_floor(pos2(x, 200.0), avatar::SIZE, avatar::EDGE, screen);
             assert_eq!(placed, pos2(x, 1040.0 - avatar::SIZE.y));
         }
     }

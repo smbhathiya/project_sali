@@ -57,6 +57,9 @@ while chat is on.
 **Settings** also switches between the pill and the girl, and between
 Light, Dark and Same as Windows.
 
+While the girl is on the screen, **Her size** in Settings makes her smaller or bigger, from 60% to
+160%. Her feet stay where they are.
+
 ## Notes, reminders and notifications
 
 Write a note in the Notes tab and choose when to be reminded, or **No** for a plain note. A

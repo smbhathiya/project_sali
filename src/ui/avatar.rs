@@ -15,7 +15,12 @@ use std::time::Duration;
 
 /// How big she is. Her window and everything around her follow from this.
 const SCALE: f32 = 0.85;
-pub const SIZE: Vec2 = vec2(240.0 * SCALE, 440.0 * SCALE);
+/// Her window at normal size. It is wide enough for her arms and legs when she falls.
+pub const SIZE: Vec2 = vec2(290.0 * SCALE, 440.0 * SCALE);
+/// So much of her window may leave the screen at the sides, because it is empty there.
+pub const EDGE: f32 = 65.0 * SCALE;
+/// How big you can make her.
+pub const SIZES: std::ops::RangeInclusive<f32> = 0.6..=1.6;
 
 /// Small, natural idle micro-actions she performs on her own (both while sitting and standing!),
 /// including occasional friendly hand-waves.
@@ -46,6 +51,8 @@ const MAX_FALL_SPEED: f32 = 960.0;
 const BLINK_GAPS: [f64; 6] = [3.4, 4.9, 2.7, 5.6, 3.8, 4.3];
 
 pub struct Avatar {
+    /// How big you want her, 1 is normal.
+    pub zoom: f32,
     person: Option<Person>,
     rig: Rig,
     hair_vel: [f32; 2],
@@ -98,6 +105,7 @@ pub struct Avatar {
 impl Default for Avatar {
     fn default() -> Self {
         Self {
+            zoom: 1.0,
             person: None,
             rig: Rig::default(),
             hair_vel: [0.0; 2],
@@ -172,22 +180,36 @@ impl Avatar {
         SHOWCASE[(self.showcase_turn - 1) % SHOWCASE.len()]
     }
 
+    fn scale(&self) -> f32 {
+        SCALE * self.zoom
+    }
+
+    /// The size of her window.
+    pub fn size(&self) -> Vec2 {
+        SIZE * self.zoom
+    }
+
+    pub fn edge(&self) -> f32 {
+        EDGE * self.zoom
+    }
+
     pub fn body(&self) -> Vec2 {
-        SCALE
+        self.scale()
             * match self.rig.art {
-                Art::Sit | Art::SitCozy | Art::SitWave => vec2(162.0, 256.0),
-                Art::Landed => vec2(206.0, 310.0),
-                Art::DragDangle => vec2(144.0, 398.0),
-                Art::Scared | Art::Fall => vec2(198.0, 365.0),
+                Art::Sit | Art::SitCozy | Art::SitWave => vec2(186.0, 292.0),
+                Art::Landed => vec2(216.0, 312.0),
+                Art::DragDangle => vec2(148.0, 408.0),
+                Art::Scared => vec2(206.0, 396.0),
+                Art::Fall => vec2(226.0, 410.0),
                 Art::Wave => vec2(162.0, 392.0),
                 _ => vec2(138.0, 392.0),
             }
     }
 
     pub fn mouth_above_feet(&self) -> f32 {
-        SCALE
+        self.scale()
             * if self.rig.art.is_sitting() {
-                157.0
+                181.0
             } else if self.rig.art == Art::Landed {
                 202.0
             } else {
@@ -349,9 +371,9 @@ impl Avatar {
         let win_min = window.map_or(Pos2::ZERO, |w| w.min);
         let current_ptr = if os_down {
             desktop_mouse
-                .unwrap_or_else(|| win_min + local_ptr.map_or(SIZE * 0.5, |p| p.to_vec2()))
+                .unwrap_or_else(|| win_min + local_ptr.map_or(self.size() * 0.5, |p| p.to_vec2()))
         } else {
-            win_min + local_ptr.map_or(SIZE * 0.5, |p| p.to_vec2())
+            win_min + local_ptr.map_or(self.size() * 0.5, |p| p.to_vec2())
         };
 
         if any_down && !self.was_down && (hit_now || pressed) && !self.carrying {
@@ -421,11 +443,11 @@ impl Avatar {
                     .carry_pos
                     .or_else(|| window.map(|w| w.min))
                     .unwrap_or(Pos2::ZERO);
-                let scr = Self::monitor_area(scale, drop_at + SIZE * 0.5);
-                let floor_y = scr.bottom() - SIZE.y;
+                let scr = Self::monitor_area(scale, drop_at + self.size() * 0.5);
+                let floor_y = scr.bottom() - self.size().y;
                 let clamped_x = drop_at
                     .x
-                    .clamp(scr.left() - 40.0, (scr.right() - SIZE.x + 40.0).max(scr.left()));
+                    .clamp(scr.left() - self.edge(), (scr.right() - self.size().x + self.edge()).max(scr.left()));
 
                 if drop_at.y < floor_y - 3.0 {
                     self.falling = true;
@@ -451,10 +473,10 @@ impl Avatar {
                 self.swing_vel = 0.0;
             }
         } else if self.falling {
-            let scr = Self::monitor_area(scale, self.fall_pos + SIZE * 0.5);
-            let floor_y = scr.bottom() - SIZE.y;
-            let min_x = scr.left() - 40.0;
-            let max_x = (scr.right() - SIZE.x + 40.0).max(min_x);
+            let scr = Self::monitor_area(scale, self.fall_pos + self.size() * 0.5);
+            let floor_y = scr.bottom() - self.size().y;
+            let min_x = scr.left() - self.edge();
+            let max_x = (scr.right() - self.size().x + self.edge()).max(min_x);
 
             self.fall_vel[1] = (self.fall_vel[1] + GRAVITY * dt).min(MAX_FALL_SPEED);
             self.fall_vel[0] *= (-dt * 2.8).exp();
@@ -494,8 +516,8 @@ impl Avatar {
             window.map(|w| w.min)
         };
         mood.ground_shadow = if let Some(pos) = current_pos {
-            let scr = Self::monitor_area(scale, pos + SIZE * 0.5);
-            let height_above_floor = (scr.bottom() - SIZE.y - pos.y).max(0.0);
+            let scr = Self::monitor_area(scale, pos + self.size() * 0.5);
+            let height_above_floor = (scr.bottom() - self.size().y - pos.y).max(0.0);
             (1.0 - height_above_floor / 95.0).clamp(0.0, 1.0)
         } else {
             1.0
@@ -758,7 +780,7 @@ impl Avatar {
     fn bubble(&self, ui: &Ui, window: Rect, text: &str) {
         let p = ui.painter();
         let c = theme::colors(ui);
-        let at = window.center_bottom() + vec2(-72.0 * SCALE, -self.body().y - 2.0);
+        let at = window.center_bottom() + vec2(-72.0 * self.scale(), -self.body().y - 2.0);
         p.circle_filled(at + vec2(14.0, 12.0), 3.5, c.paper);
         p.circle(at, 15.0, c.paper, Stroke::new(1.2, c.accent));
         p.text(
@@ -774,7 +796,7 @@ impl Avatar {
         let p = ui.painter();
         let c = theme::colors(ui);
         let bob = (now as f32 * 5.0).sin() * 4.0;
-        let at = window.center_bottom() + vec2(66.0 * SCALE, -self.body().y + 18.0 + bob);
+        let at = window.center_bottom() + vec2(66.0 * self.scale(), -self.body().y + 18.0 + bob);
         p.circle(at, 13.5, c.paper, Stroke::new(1.2, c.line));
         p.text(
             at,
@@ -1028,6 +1050,11 @@ mod tests {
             avatar.rig.art = art;
             let body = avatar.body();
             assert!(body.x < SIZE.x && body.y < SIZE.y - 20.0, "{art:?}");
+        }
+        for zoom in [*SIZES.start(), *SIZES.end()] {
+            avatar.rig.art = Art::Fall;
+            avatar.zoom = zoom;
+            assert!(avatar.body().y < avatar.size().y && avatar.edge() * 2.0 < avatar.size().x);
         }
     }
 
